@@ -38,19 +38,22 @@ function split(value: string | undefined): string[] {
 
 export function applyPart(
   el: HTMLElement,
-  part: Part,
+  part: Part | readonly Part[],
   classNames: ClassNames,
 ): void {
-  el.setAttribute('data-part', part);
+  const parts = typeof part === 'string' ? [part] : part;
+  el.setAttribute('data-part', parts.join(' '));
   const previous = applied.get(el) ?? [];
   if (previous.length) el.classList.remove(...previous);
-  const wanted = split(
-    Object.prototype.hasOwnProperty.call(classNames, part)
-      ? classNames[part]
-      : undefined,
+  const wanted = parts.flatMap((name) =>
+    split(
+      Object.prototype.hasOwnProperty.call(classNames, name)
+        ? classNames[name]
+        : undefined,
+    ),
   );
   // only track classes that weren't already on the element
-  const added = wanted.filter((c) => !el.classList.contains(c));
+  const added = [...new Set(wanted)].filter((c) => !el.classList.contains(c));
   if (wanted.length) el.classList.add(...wanted);
   applied.set(el, added);
 }

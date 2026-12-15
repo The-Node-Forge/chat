@@ -8,18 +8,16 @@ function rule(selectors: string[], body: string): string {
   return `${list} {\n  ${body}\n}\n`;
 }
 
-const p = (name: string): string => `[data-part="${name}"]`;
-
-const BUBBLES = [p('bubble'), p('bubbleOwn'), p('bubbleOther')];
+const p = (name: string): string => `[data-part~="${name}"]`;
 
 export const DEFAULT_CSS: string = [
   rule(
     [''],
-    '--chat-accent: #4f46e5; --chat-bg: #ffffff; --chat-fg: #111827; --chat-muted: #f3f4f6; --chat-radius: 12px; --chat-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; --chat-height: 480px;',
+    '--chat-accent: #4f46e5; --chat-accent-fg: #ffffff; --chat-bg: #ffffff; --chat-fg: #111827; --chat-muted: #f3f4f6; --chat-radius: 12px; --chat-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; --chat-height: 480px;',
   ),
   `@media (prefers-color-scheme: dark) {\n${rule(
     [''],
-    '--chat-accent: #818cf8; --chat-bg: #111827; --chat-fg: #f3f4f6; --chat-muted: #1f2937;',
+    '--chat-accent: #818cf8; --chat-accent-fg: #111827; --chat-bg: #111827; --chat-fg: #f3f4f6; --chat-muted: #1f2937;',
   )}}
 `,
   rule(
@@ -53,12 +51,13 @@ export const DEFAULT_CSS: string = [
     'margin: auto; padding: 16px; text-align: center; opacity: 0.6;',
   ),
   rule(
-    BUBBLES,
+    [p('bubble')],
     'max-width: 80%; padding: 8px 12px; border-radius: var(--chat-radius); background: var(--chat-muted); color: var(--chat-fg); align-self: flex-start; overflow-wrap: anywhere; white-space: pre-wrap;',
   ),
+  rule([p('bubbleOther')], 'align-self: flex-start;'),
   rule(
     [p('bubbleOwn')],
-    'align-self: flex-end; background: var(--chat-accent); color: #ffffff;',
+    'align-self: flex-end; background: var(--chat-accent); color: var(--chat-accent-fg);',
   ),
   rule(
     [p('system')],
@@ -80,7 +79,7 @@ export const DEFAULT_CSS: string = [
   ),
   rule(
     [p('sendButton')],
-    'cursor: pointer; font: inherit; font-weight: 600; color: #ffffff; background: var(--chat-accent); border: 0; border-radius: var(--chat-radius); padding: 8px 16px;',
+    'cursor: pointer; font: inherit; font-weight: 600; color: var(--chat-accent-fg); background: var(--chat-accent); border: 0; border-radius: var(--chat-radius); padding: 8px 16px;',
   ),
   rule([`${p('sendButton')}:disabled`], 'cursor: not-allowed; opacity: 0.5;'),
   rule(
@@ -104,6 +103,10 @@ export const DEFAULT_CSS: string = [
     [p('roomItem')],
     'display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 12px; text-align: left; font: inherit; color: inherit; background: transparent; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--chat-fg) 10%, transparent); cursor: pointer;',
   ),
+  rule(
+    [`${p('sendButton')}:hover`, `${p('back')}:hover`, `${p('loadMore')}:hover`],
+    'filter: brightness(0.92);',
+  ),
   rule([`${p('roomItem')}:hover`], 'background: var(--chat-muted);'),
   rule(
     [p('roomName')],
@@ -115,7 +118,7 @@ export const DEFAULT_CSS: string = [
   ),
   rule(
     [p('unreadBadge')],
-    'min-width: 20px; padding: 0 6px; font-size: 12px; font-weight: 600; line-height: 20px; text-align: center; color: #ffffff; background: var(--chat-accent); border-radius: 999px;',
+    'min-width: 20px; padding: 0 6px; font-size: 12px; font-weight: 600; line-height: 20px; text-align: center; color: var(--chat-accent-fg); background: var(--chat-accent); border-radius: 999px;',
   ),
 ].join('');
 
