@@ -68,7 +68,8 @@ export type ChatClient = {
   listRooms(opts?: {
     before?: { at: number; id: string };
   }): Promise<{ rooms: RoomSummary[]; hasMore: boolean }>;
-  // the same handle while open; concurrent calls share one request
+  // the same handle while open; concurrent calls share one request.
+  // each call takes a reference: the handle closes on the last close()
   openRoom(roomId: string): Promise<RoomHandle>;
   profile(id: string): UserProfile | undefined;
   on(event: 'status', fn: (s: ClientStatus) => void): () => void;
@@ -475,20 +476,38 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
 
   const handles = new Map<string, RoomHandle>();
   const opening = new Map<string, Promise<RoomHandle>>();
+  // one reference per openRoom() call; the last close() really closes
+  const refs = new Map<string, number>();
+
+  function release(roomId: string): boolean {
+    const left = (refs.get(roomId) ?? 0) - 1;
+    if (left > 0) {
+      refs.set(roomId, left);
+      return false;
+    }
+    refs.delete(roomId);
+    handles.delete(roomId);
+    return true;
+  }
 
   function openRoom(roomId: string): Promise<RoomHandle> {
     const open = handles.get(roomId);
-    if (open) return Promise.resolve(open);
     const inflight = opening.get(roomId);
+    refs.set(roomId, (refs.get(roomId) ?? 0) + 1);
+    if (open) return Promise.resolve(open);
     if (inflight) return inflight;
-    // a handle closes once, so its close always removes itself
-    const p = openRoomHandle(api, roomId, {
-      onClose: () => handles.delete(roomId),
-    })
-      .then((made) => {
-        handles.set(roomId, made);
-        return made;
-      })
+    const p = openRoomHandle(api, roomId, { release: () => release(roomId) })
+      .then(
+        (made) => {
+          handles.set(roomId, made);
+          return made;
+        },
+        (e: unknown) => {
+          // every caller sharing this request gets the rejection
+          refs.delete(roomId);
+          throw e;
+        },
+      )
       .finally(() => opening.delete(roomId));
     opening.set(roomId, p);
     return p;

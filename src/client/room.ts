@@ -37,7 +37,8 @@ export type RoomClient = Pick<
   'status' | 'user' | 'request' | 'send' | 'onFrame' | 'on'
 >;
 
-export type RoomOptions = { onClose: () => void };
+// release drops one reference; true when it was the last one
+export type RoomOptions = { release: () => boolean };
 
 const PAGE = 50;
 const TYPING_THROTTLE_MS = 3000;
@@ -450,13 +451,12 @@ function createRoomHandle(
   }
 
   function close(): void {
-    if (closed) return;
+    if (closed || !opts.release()) return;
     closed = true;
     client.send({ type: 'close', roomId });
     offFrame();
     offStatus();
     for (const t of typingTimers.values()) clearTimeout(t);
-    opts.onClose();
   }
 
   return {

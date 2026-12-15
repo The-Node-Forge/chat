@@ -934,6 +934,64 @@ describe('close', () => {
     expect(sentOf(s, 'open')).toHaveLength(2);
   });
 
+  it('counts references: only the last close closes', async () => {
+    const { c, s, h } = await opened();
+    expect(await c.openRoom('r')).toBe(h);
+    const fn = jest.fn();
+    h.on('change', fn);
+    h.close();
+    expect(sentOf(s, 'close')).toHaveLength(0);
+    s.serverSend({ v: 1, type: 'message', message: msg('m1') });
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(await c.openRoom('r')).toBe(h);
+    h.close();
+    expect(sentOf(s, 'close')).toHaveLength(0);
+    h.close();
+    expect(sentOf(s, 'close')).toHaveLength(1);
+    h.close();
+    expect(sentOf(s, 'close')).toHaveLength(1);
+    s.serverSend({ v: 1, type: 'message', message: msg('m2') });
+    expect(fn).toHaveBeenCalledTimes(1);
+
+    const p = c.openRoom('r');
+    reply(s, lastSent(s, 'open'), openResult());
+    const fresh = await p;
+    expect(fresh).not.toBe(h);
+    fresh.close();
+    expect(sentOf(s, 'close')).toHaveLength(2);
+  });
+
+  it('counts concurrent opens that share one request', async () => {
+    const { c, s } = await connected();
+    const a = c.openRoom('r');
+    const b = c.openRoom('r');
+    reply(s, lastSent(s, 'open'), openResult());
+    const h = await a;
+    expect(await b).toBe(h);
+    h.close();
+    expect(sentOf(s, 'close')).toHaveLength(0);
+    h.close();
+    expect(sentOf(s, 'close')).toHaveLength(1);
+  });
+
+  it('drops the references of a failed open', async () => {
+    const { c, s } = await connected();
+    const a = c.openRoom('r');
+    const b = c.openRoom('r');
+    reply(s, lastSent(s, 'open'), {
+      type: 'error',
+      code: 'forbidden',
+      message: 'no',
+    });
+    await expect(a).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(b).rejects.toMatchObject({ code: 'forbidden' });
+    const p = c.openRoom('r');
+    reply(s, lastSent(s, 'open'), openResult());
+    const h = await p;
+    h.close();
+    expect(sentOf(s, 'close')).toHaveLength(1);
+  });
+
   it('ignores replies that arrive after close', async () => {
     const { s, h } = await opened({ messages: [msg('m2')], hasMore: true });
     const older = h.loadOlder();
