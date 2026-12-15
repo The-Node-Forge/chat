@@ -1,10 +1,11 @@
 import WebSocket from 'ws';
 
-import { createChatServer } from '../src/server/chat-server.js';
+import { createChatServer, createServerCore } from '../src/server/chat-server.js';
 import type {
   ChatServer,
   ChatServerOptions,
-  FrameHandler,
+  HandlerFactory,
+  ServerContext,
 } from '../src/server/chat-server.js';
 import type { ServerFrame } from '../src/shared/protocol.js';
 import type { ChatUser } from '../src/shared/types.js';
@@ -20,20 +21,32 @@ export type TestSocket = WebSocket & {
   closed: Promise<number>;
 };
 
+const baseOptions = (opts: Partial<ChatServerOptions>): ChatServerOptions => ({
+  port: 0,
+  authenticate: (t) => USERS[t] ?? null,
+  ...opts,
+});
+
 export async function startServer(
   opts: Partial<ChatServerOptions> = {},
-  handler?: FrameHandler,
 ): Promise<ChatServer> {
-  const server = createChatServer(
-    {
-      port: 0,
-      authenticate: (t) => USERS[t] ?? null,
-      ...opts,
-    },
-    handler,
-  );
+  const server = createChatServer(baseOptions(opts));
   await server.listening();
   return server;
+}
+
+// internal core, optionally with custom frame handlers
+export async function startCore(
+  opts: Partial<ChatServerOptions> = {},
+  factory: HandlerFactory = (c) => ({
+    async onFrame(conn) {
+      c.sendError(conn, 'invalid', 'unsupported frame');
+    },
+  }),
+): Promise<{ server: ChatServer; ctx: ServerContext }> {
+  const core = createServerCore(baseOptions(opts), factory);
+  await core.server.listening();
+  return core;
 }
 
 export function rawConnect(

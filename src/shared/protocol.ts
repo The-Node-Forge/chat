@@ -12,7 +12,7 @@ export const PROTOCOL_VERSION = 1;
 export const MAX_TEXT_LENGTH = 4000;
 export const MAX_FRAME_BYTES = 16384;
 
-const MAX_ID_LENGTH = 200;
+export const MAX_ID_LENGTH = 200;
 const MAX_TEMP_ID_LENGTH = 100;
 const MAX_TOKEN_LENGTH = 4096;
 

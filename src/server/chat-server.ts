@@ -8,6 +8,7 @@ import type { RawData } from 'ws';
 
 import {
   MAX_FRAME_BYTES,
+  MAX_ID_LENGTH,
   MAX_TEXT_LENGTH,
   parseClientFrame,
 } from '../shared/protocol.js';
@@ -106,11 +107,15 @@ export type ServerContext = {
   report(err: unknown): void;
 };
 
-export type FrameHandler = (
-  ctx: ServerContext,
-  conn: Conn,
-  frame: Exclude<ClientFrame, { type: 'auth' }>,
-) => void | Promise<void>;
+export type PostAuthFrame = Exclude<ClientFrame, { type: 'auth' }>;
+
+export type FrameHandlers = {
+  onFrame(conn: Conn, frame: PostAuthFrame): Promise<void>;
+  onDisconnect?(conn: Conn): void;
+};
+
+// created once per server instance so per-server state is never shared
+export type HandlerFactory = (ctx: ServerContext) => FrameHandlers;
 
 export function toRoomView(
   room: Room,
@@ -120,18 +125,13 @@ export function toRoomView(
   return { ...room, teamName: teams?.[room.team]?.name ?? room.team };
 }
 
-const MAX_USER_ID_LENGTH = 200;
 const isStr = (x: unknown): x is string => typeof x === 'string';
 
 // keep only id/name/avatarUrl/teams with the right types
 function sanitizeUser(raw: unknown): ChatUser | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const o = raw as Record<string, unknown>;
-  if (
-    !isStr(o['id']) ||
-    o['id'].length === 0 ||
-    o['id'].length > MAX_USER_ID_LENGTH
-  ) {
+  if (!isStr(o['id']) || o['id'].length === 0 || o['id'].length > MAX_ID_LENGTH) {
     return null;
   }
   const user: ChatUser = { id: o['id'] };
@@ -143,15 +143,22 @@ function sanitizeUser(raw: unknown): ChatUser | null {
 }
 
 // default until the message handlers are plugged in
-const unhandled: FrameHandler = (ctx, conn, frame) => {
-  const reqId = 'reqId' in frame ? frame.reqId : undefined;
-  ctx.sendError(conn, 'invalid', 'unsupported frame', reqId);
-};
+const defaultHandlers: HandlerFactory = (ctx) => ({
+  async onFrame(conn, frame) {
+    const reqId = 'reqId' in frame ? frame.reqId : undefined;
+    ctx.sendError(conn, 'invalid', 'unsupported frame', reqId);
+  },
+});
 
-export function createChatServer(
+export function createChatServer(options: ChatServerOptions): ChatServer {
+  return createServerCore(options, defaultHandlers).server;
+}
+
+// internal: not exported from the package entry
+export function createServerCore(
   options: ChatServerOptions,
-  handler: FrameHandler = unhandled,
-): ChatServer {
+  handlerFactory: HandlerFactory,
+): { server: ChatServer; ctx: ServerContext } {
   if (!options.server && options.port === undefined) {
     throw new TypeError('createChatServer needs either `server` or `port`');
   }
@@ -208,6 +215,8 @@ export function createChatServer(
     report,
   };
 
+  const handlers = handlerFactory(ctx);
+
   const register = (conn: Conn): void => {
     let set = connections.get(conn.user.id);
     if (!set) connections.set(conn.user.id, (set = new Set()));
@@ -232,7 +241,7 @@ export function createChatServer(
       return;
     }
     try {
-      await handler(ctx, conn, frame);
+      await handlers.onFrame(conn, frame);
     } catch (err) {
       if (err instanceof ChatError) {
         sendError(
@@ -257,6 +266,8 @@ export function createChatServer(
     let conn: Conn | null = null;
     let authing = false;
     let closed = false;
+    // frames run one at a time per connection so open/close can't reorder
+    let chain: Promise<void> = Promise.resolve();
 
     const timer = setTimeout(() => {
       if (!conn) ws.close(4002, 'auth timeout');
@@ -266,7 +277,14 @@ export function createChatServer(
     ws.on('close', () => {
       closed = true;
       clearTimeout(timer);
-      if (conn) unregister(conn);
+      if (conn) {
+        unregister(conn);
+        try {
+          handlers.onDisconnect?.(conn);
+        } catch (err) {
+          report(err);
+        }
+      }
     });
 
     async function authenticate(token: string): Promise<void> {
@@ -304,7 +322,10 @@ export function createChatServer(
       const raw = isBinary ? null : data.toString();
       if (conn) {
         if (raw === null) sendError(conn, 'invalid', 'binary frames not supported');
-        else void onFrame(conn, raw);
+        else {
+          const c = conn;
+          chain = chain.then(() => onFrame(c, raw));
+        }
         return;
       }
       if (authing || raw === null) {
@@ -335,12 +356,13 @@ export function createChatServer(
       pathname = '';
     }
     if (pathname !== path) {
-      // leave other paths to the developer's own handlers
-      if (ownServer) socket.destroy();
+      // other paths belong to the developer's listeners; only an unclaimed socket is dropped
+      if (httpServer.listenerCount('upgrade') === 1) socket.destroy();
       return;
     }
     const { origins } = options;
-    if (origins && !origins.includes(req.headers.origin ?? '')) {
+    const { origin } = req.headers;
+    if (origins && origin !== undefined && !origins.includes(origin)) {
       socket.write(
         'HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
       );
@@ -377,10 +399,39 @@ export function createChatServer(
 
   let closePromise: Promise<void> | null = null;
 
-  return {
+  // member changes read-modify-write the member list, so run them one at a time per room
+  const locks = new Map<string, Promise<void>>();
+  const withRoomLock = <T>(roomId: string, fn: () => Promise<T>): Promise<T> => {
+    const run = (locks.get(roomId) ?? Promise.resolve()).then(fn);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    locks.set(roomId, tail);
+    void tail.then(() => {
+      if (locks.get(roomId) === tail) locks.delete(roomId);
+    });
+    return run;
+  };
+  const checkUserId = (userId: unknown): void => {
+    if (!isStr(userId) || userId === '' || userId.length > MAX_ID_LENGTH) {
+      throw new ChatError('invalid', 'invalid user id');
+    }
+  };
+
+  const server: ChatServer = {
     async createRoom(input) {
-      if (input.id !== undefined && (input.id === '' || input.id.length > 200)) {
+      if (
+        input.id !== undefined &&
+        (!isStr(input.id) || input.id === '' || input.id.length > MAX_ID_LENGTH)
+      ) {
         throw new ChatError('invalid', 'invalid room id');
+      }
+      if (input.kind !== 'private' && input.kind !== 'open') {
+        throw new ChatError('invalid', 'invalid room kind');
+      }
+      if (input.team !== undefined && (!isStr(input.team) || input.team === '')) {
+        throw new ChatError('invalid', 'invalid team');
       }
       const members = [...new Set(input.members ?? [])];
       if (
@@ -413,17 +464,29 @@ export function createChatServer(
     },
     getRoom: (id) => storage.getRoom(id),
     async addMember(roomId, userId) {
-      const room = await requireMemberRoom(roomId);
-      if (room.members.includes(userId)) return;
-      await storage.setMembers(roomId, [...room.members, userId]);
+      checkUserId(userId);
+      await withRoomLock(roomId, async () => {
+        const room = await requireMemberRoom(roomId);
+        if (room.members.includes(userId)) return;
+        await storage.setMembers(roomId, [...room.members, userId]);
+      });
     },
     async removeMember(roomId, userId) {
-      const room = await requireMemberRoom(roomId);
-      const members = room.members.filter((m) => m !== userId);
-      await storage.setMembers(roomId, members);
-      const updated = { ...room, members };
+      checkUserId(userId);
+      const updated = await withRoomLock(roomId, async () => {
+        const room = await requireMemberRoom(roomId);
+        const members = room.members.filter((m) => m !== userId);
+        await storage.setMembers(roomId, members);
+        return { ...room, members };
+      });
       for (const c of connections.get(userId) ?? []) {
-        if (!canAccess(c.user, updated, 'view')) c.subscriptions.delete(roomId);
+        let keep = false;
+        try {
+          keep = await isAllowed(c.user, updated, 'view');
+        } catch (err) {
+          report(err);
+        }
+        if (!keep) c.subscriptions.delete(roomId);
       }
     },
     async sendSystemMessage(roomId, text) {
@@ -480,4 +543,5 @@ export function createChatServer(
     },
     listening: () => listeningPromise,
   };
+  return { server, ctx };
 }

@@ -5,11 +5,12 @@ import { ChatError, createChatServer } from '../src/server/chat-server.js';
 import type {
   ChatServer,
   ChatServerOptions,
+  HandlerFactory,
   ServerContext,
 } from '../src/server/chat-server.js';
 import { MAX_FRAME_BYTES } from '../src/shared/protocol.js';
 import { memoryStorage } from '../src/server/storage/memory.js';
-import { connect, rawConnect, startServer } from './helpers.js';
+import { connect, rawConnect, startCore, startServer } from './helpers.js';
 import type { TestSocket } from './helpers.js';
 
 const open = (ws: WebSocket) =>
@@ -29,18 +30,12 @@ const conn = async (token: string, headers?: Record<string, string>) => {
   sockets.push(ws);
   return ws;
 };
-// grabs the server context through a handler plugged into the first frame
-let ctx: ServerContext | undefined;
-const grabCtx = async (ws: WebSocket) => {
-  ws.send(j({ v: 1, type: 'typing', roomId: 'x' }));
-  while (!ctx) await new Promise((r) => setTimeout(r, 5));
-  return ctx;
-};
-const startCtx = async (opts: Partial<ChatServerOptions> = {}) => {
-  ctx = undefined;
-  server = await startServer(opts, (c) => {
-    ctx = c;
-  });
+let ctx: ServerContext;
+const startCtx = async (
+  opts: Partial<ChatServerOptions> = {},
+  factory?: HandlerFactory,
+) => {
+  ({ server, ctx } = await startCore(opts, factory));
 };
 const raw = async () => {
   const ws = rawConnect(server!);
@@ -155,7 +150,7 @@ describe('handshake', () => {
 
   test('client closing during authenticate registers nothing', async () => {
     let release!: () => void;
-    await start({
+    await startCtx({
       authenticate: () =>
         new Promise((resolve) => {
           release = () => resolve({ id: 'a' });
@@ -167,6 +162,15 @@ describe('handshake', () => {
     await ws.closed;
     release();
     await new Promise((r) => setTimeout(r, 30));
+    expect(ctx.connections.size).toBe(0);
+  });
+
+  test('successful auth cancels the auth timeout', async () => {
+    await start({ authTimeoutMs: 50 });
+    const ws = await conn('ta');
+    await ws.next('ready');
+    await new Promise((r) => setTimeout(r, 120));
+    expect(ws.readyState).toBe(WebSocket.OPEN);
   });
 
   test.each([
@@ -241,22 +245,70 @@ describe('after auth', () => {
     expect(await ws.next('error')).toMatchObject({ code: 'invalid' });
   });
 
-  test('handler errors map to error frames', async () => {
+  test('handler errors map to error frames and do not break the chain', async () => {
     const onError = jest.fn();
-    server = createChatServer(
-      { port: 0, authenticate: () => ({ id: 'a' }), hooks: { onError } },
-      (_ctx, _conn, frame) => {
-        if (frame.type === 'typing') throw new ChatError('forbidden', 'no');
-        throw new Error('bug');
-      },
+    await startCtx(
+      { authenticate: () => ({ id: 'a' }), hooks: { onError } },
+      () => ({
+        async onFrame(_conn, frame) {
+          if (frame.type === 'typing') throw new ChatError('forbidden', 'no');
+          throw new Error('bug');
+        },
+      }),
     );
-    await server.listening();
     const ws = await conn('t');
     await ws.next('ready');
     ws.send(j({ v: 1, type: 'typing', roomId: 'r' }));
-    expect(await ws.next('error')).toMatchObject({ code: 'forbidden' });
     ws.send(j({ v: 1, type: 'rooms', reqId: 'q' }));
+    expect(await ws.next('error')).toMatchObject({ code: 'forbidden' });
     expect(await ws.next('error')).toMatchObject({ code: 'internal', reqId: 'q' });
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  test('frames on one connection are processed in order', async () => {
+    const seen: string[] = [];
+    await startCtx({}, () => ({
+      async onFrame(_conn, frame) {
+        if (frame.type === 'open') {
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        seen.push(frame.type);
+      },
+    }));
+    const ws = await conn('ta');
+    await ws.next('ready');
+    ws.send(j({ v: 1, type: 'open', reqId: 'q', roomId: 'r' }));
+    ws.send(j({ v: 1, type: 'close', roomId: 'r' }));
+    await new Promise((r) => setTimeout(r, 120));
+    expect(seen).toEqual(['open', 'close']);
+  });
+
+  test('onDisconnect fires for authenticated connections only', async () => {
+    const gone: string[] = [];
+    const onError = jest.fn();
+    let throwNext = false;
+    await startCtx({ hooks: { onError } }, () => ({
+      async onFrame() {},
+      onDisconnect(c) {
+        gone.push(c.user.id);
+        if (throwNext) throw new Error('x');
+      },
+    }));
+    const unauth = await raw();
+    unauth.close();
+    await unauth.closed;
+    const ws = await conn('ta');
+    await ws.next('ready');
+    ws.close();
+    await ws.closed;
+    await new Promise((r) => setTimeout(r, 30));
+    throwNext = true;
+    const ws2 = await conn('tb');
+    await ws2.next('ready');
+    ws2.close();
+    await ws2.closed;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(gone).toEqual(['a', 'b']);
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
@@ -277,9 +329,8 @@ describe('upgrade', () => {
     await expect(conn('ta', { Origin: 'https://b.com' })).rejects.toThrow(
       'http 403',
     );
-    const noOrigin = rawConnect(server!);
-    sockets.push(noOrigin);
-    await expect(open(noOrigin)).rejects.toThrow();
+    const noOrigin = await conn('tb');
+    await noOrigin.next('ready');
     const ok = await conn('ta', { Origin: 'https://a.com' });
     await ok.next('ready');
   });
@@ -332,6 +383,22 @@ describe('upgrade', () => {
       expect(http1.listenerCount('upgrade')).toBe(1);
       expect(http1.listening).toBe(true);
     } finally {
+      http1.closeAllConnections();
+      await new Promise((r) => http1.close(r));
+    }
+  });
+
+  test('server mode drops other paths only when it is the sole upgrade listener', async () => {
+    const http1 = http.createServer();
+    await new Promise<void>((r) => http1.listen(0, r));
+    const chat = createChatServer({ server: http1, authenticate: () => null });
+    try {
+      const { port } = http1.address() as { port: number };
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/other`);
+      ws.on('error', () => undefined);
+      await new Promise((r) => ws.on('close', r));
+    } finally {
+      await chat.close();
       http1.closeAllConnections();
       await new Promise((r) => http1.close(r));
     }
@@ -469,7 +536,7 @@ describe('room api', () => {
     const { room } = await server!.createRoom({ kind: 'private', members: ['a'] });
     const ws = await conn('ta');
     await ws.next('ready');
-    const { connections } = await grabCtx(ws);
+    const { connections } = ctx;
     for (const c of connections.get('a')!) c.subscriptions.add(room.id);
     const m = await server!.sendSystemMessage(room.id, '  hello  ');
     expect(m).toMatchObject({ roomId: room.id, userId: 'system', text: 'hello' });
@@ -499,7 +566,7 @@ describe('room api', () => {
     const wb = await conn('tb');
     await wa.next('ready');
     await wb.next('ready');
-    const conns = (await grabCtx(wa)).connections;
+    const conns = ctx.connections;
     for (const u of ['a', 'b'])
       for (const c of conns.get(u)!) c.subscriptions.add(room.id);
     await server!.removeMember(room.id, 'a');
@@ -507,13 +574,101 @@ describe('room api', () => {
     expect([...conns.get('a')!][0]!.subscriptions.has(room.id)).toBe(true);
     expect([...conns.get('b')!][0]!.subscriptions.has(room.id)).toBe(false);
   });
+
+  test('removeMember uses the authorize hook and fails closed', async () => {
+    let mode: 'deny' | 'throw' = 'deny';
+    const onError = jest.fn();
+    await startCtx({
+      hooks: { onError },
+      authorize: ({ user }) => {
+        if (mode === 'throw') throw new Error('authz');
+        return user.id !== 'a';
+      },
+    });
+    const { room } = await server!.createRoom({
+      kind: 'private',
+      members: ['a', 'b'],
+      team: 'support',
+    });
+    const wa = await conn('ta');
+    const wb = await conn('tb');
+    await wa.next('ready');
+    await wb.next('ready');
+    const subs = (u: string) => [...ctx.connections.get(u)!][0]!.subscriptions;
+    subs('a').add(room.id);
+    await server!.removeMember(room.id, 'a');
+    expect(subs('a').has(room.id)).toBe(false);
+    mode = 'throw';
+    await server!.addMember(room.id, 'b');
+    subs('b').add(room.id);
+    await server!.removeMember(room.id, 'c');
+    await server!.removeMember(room.id, 'b');
+    expect(subs('b').has(room.id)).toBe(false);
+    expect(onError).toHaveBeenCalled();
+  });
+
+  test('concurrent member changes are not lost', async () => {
+    await start();
+    const { room } = await server!.createRoom({ kind: 'private', members: ['a'] });
+    await Promise.all([
+      server!.addMember(room.id, 'x'),
+      server!.addMember(room.id, 'y'),
+      server!.addMember(room.id, 'x'),
+    ]);
+    expect((await server!.getRoom(room.id))!.members.sort()).toEqual([
+      'a',
+      'x',
+      'y',
+    ]);
+    await Promise.all([
+      server!.removeMember(room.id, 'x'),
+      server!.addMember(room.id, 'z'),
+      server!.removeMember(room.id, 'y'),
+    ]);
+    expect((await server!.getRoom(room.id))!.members.sort()).toEqual(['a', 'z']);
+  });
+
+  test('a failed member change does not block later ones', async () => {
+    await start();
+    const { room } = await server!.createRoom({ kind: 'private', members: ['a'] });
+    const bad = server!.addMember('nope', 'x');
+    const good = server!.addMember(room.id, 'x');
+    await expect(bad).rejects.toMatchObject({ code: 'not_found' });
+    await good;
+    expect((await server!.getRoom(room.id))!.members).toEqual(['a', 'x']);
+  });
+
+  test('runtime validation of room api input', async () => {
+    await start();
+    const { room } = await server!.createRoom({ kind: 'private', members: ['a'] });
+    await expect(
+      server!.createRoom({ kind: 'weird' as never, members: ['a'] }),
+    ).rejects.toMatchObject({ code: 'invalid' });
+    await expect(
+      server!.createRoom({ kind: 'open', team: '' }),
+    ).rejects.toMatchObject({ code: 'invalid' });
+    await expect(
+      server!.createRoom({ kind: 'open', team: 5 as never }),
+    ).rejects.toMatchObject({ code: 'invalid' });
+    await expect(
+      server!.createRoom({ id: 5 as never, kind: 'open' }),
+    ).rejects.toMatchObject({ code: 'invalid' });
+    for (const bad of ['', 'x'.repeat(201), 5 as never]) {
+      await expect(server!.addMember(room.id, bad)).rejects.toMatchObject({
+        code: 'invalid',
+      });
+      await expect(server!.removeMember(room.id, bad)).rejects.toMatchObject({
+        code: 'invalid',
+      });
+    }
+  });
 });
 
 test('context rooms carry teamName from options.teams', async () => {
   await startCtx({ teams: { support: { name: 'Support' } } });
   const ws = await conn('ta');
   await ws.next('ready');
-  const c = await grabCtx(ws);
+  const c = ctx;
   const base = {
     id: 'r',
     kind: 'private' as const,
@@ -533,7 +688,7 @@ test('authorize hook can veto and is given the default decision', async () => {
   await startCtx({ authorize });
   const ws = await conn('ta');
   await ws.next('ready');
-  const c = await grabCtx(ws);
+  const c = ctx;
   const room = {
     id: 'r',
     kind: 'private' as const,

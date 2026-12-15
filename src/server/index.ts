@@ -15,13 +15,7 @@ export { memoryStorage } from './storage/memory.js';
 export { storageConformance } from './storage/conformance.js';
 export type { ChatStorage } from './storage/types.js';
 export { sqliteStorage } from './storage/sqlite.js';
-export { createChatServer, ChatError, toRoomView } from './chat-server.js';
-export type {
-  ChatServer,
-  ChatServerOptions,
-  Conn,
-  ServerContext,
-  FrameHandler,
-} from './chat-server.js';
+export { createChatServer, ChatError } from './chat-server.js';
+export type { ChatServer, ChatServerOptions } from './chat-server.js';
 export { canAccess, readerKeyFor } from './access.js';
 export type { AuthorizeAction } from './access.js';
