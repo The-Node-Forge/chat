@@ -198,6 +198,14 @@ export function renderInbox(
     }, delay);
   }
 
+  // the team key when the user reaches the room only through its team
+  function teamKeyOf(s: RoomSummary): string | null {
+    const { team, members } = s.room;
+    return team && myTeams.includes(team) && !members.includes(me)
+      ? teamReaderKey(team)
+      : null;
+  }
+
   function applyMessage(m: Message): void {
     const i = items.findIndex((s) => s.room.id === m.roomId);
     if (i < 0) {
@@ -207,11 +215,14 @@ export function renderInbox(
     const s = items[i]!;
     // ids sort in creation order, so an older or same message is already counted
     if (s.lastMessage && s.lastMessage.id >= m.id) return;
-    const mine = m.userId === me || m.userId === SYSTEM_USER_ID;
+    // a team reader counts what the room's members sent, like the server
+    const counts = teamKeyOf(s)
+      ? s.room.members.includes(m.userId)
+      : m.userId !== me && m.userId !== SYSTEM_USER_ID;
     const next: RoomSummary = {
       room: { ...s.room, lastMessageAt: m.createdAt },
       lastMessage: m,
-      unread: mine ? s.unread : s.unread + 1,
+      unread: counts ? s.unread + 1 : s.unread,
     };
     items = [next, ...items.slice(0, i), ...items.slice(i + 1)];
     renderItems();
@@ -220,10 +231,7 @@ export function renderInbox(
   function applyRead(r: ReadState): void {
     const s = items.find((x) => x.room.id === r.roomId);
     if (!s || s.unread === 0) return;
-    const { team, members } = s.room;
-    const viaTeam = !!team && myTeams.includes(team) && !members.includes(me);
-    const key = viaTeam ? teamReaderKey(team) : me;
-    if (r.readerKey !== key) return;
+    if (r.readerKey !== (teamKeyOf(s) ?? me)) return;
     s.unread = 0;
     renderItems();
   }

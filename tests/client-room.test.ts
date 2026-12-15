@@ -891,6 +891,25 @@ describe('read state', () => {
     expect(h.unread()).toBe(0);
   });
 
+  it('a team reader counts only messages from room members', async () => {
+    const agent: ChatUser = { id: 'a1', teams: ['support'] };
+    const { h } = await opened(
+      {
+        room: { ...baseRoom, team: 'support' },
+        messages: [
+          msg('m1'),
+          msg('m2', 'a2'),
+          msg('m3', 'a1'),
+          msg('m4', 'system'),
+          msg('m5', 'u1'),
+        ],
+      },
+      agent,
+    );
+    // u2 and u1 are members; another agent, the reader and system are not
+    expect(h.unread()).toBe(2);
+  });
+
   it('falls back to the user key when not a member or on the team', async () => {
     const { h } = await opened(
       {

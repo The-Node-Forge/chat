@@ -442,11 +442,13 @@ function createRoomHandle(
     if (room.kind === 'open') return 0;
     const key = readerKey();
     const after = reads.find((r) => r.readerKey === key)?.messageId;
+    // a team reader counts what the room's members sent, like the server
+    const counts =
+      key === (me?.id ?? '')
+        ? (m: Message) => m.userId !== me?.id && m.userId !== SYSTEM_USER_ID
+        : (m: Message) => room.members.includes(m.userId);
     return confirmed.filter(
-      (m) =>
-        (after === undefined || m.id > after) &&
-        m.userId !== me?.id &&
-        m.userId !== SYSTEM_USER_ID,
+      (m) => (after === undefined || m.id > after) && counts(m),
     ).length;
   }
 

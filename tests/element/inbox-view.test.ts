@@ -440,6 +440,23 @@ describe('renderInbox', () => {
     expect(badge(t.container)).toBeNull();
   });
 
+  it('a team agent bumps unread only for messages from room members', async () => {
+    const t = setup(
+      [
+        {
+          rooms: [summary('a', 0, 'x', { members: ['u2'], team: 'support' })],
+          hasMore: false,
+        },
+      ],
+      { id: 'agent', teams: ['support'] },
+    );
+    await flush();
+    t.fire('message', msg('a', 'from another agent', 'agent2', 20));
+    expect(badge(t.container)).toBeNull();
+    t.fire('message', msg('a', 'from the customer', 'u2', 30));
+    expect(badge(t.container)?.textContent).toBe('1');
+  });
+
   it('pages with load more using the last room as cursor', async () => {
     const t = setup([
       { rooms: [summary('a', 0, 'x', { lastMessageAt: 9 })], hasMore: true },
