@@ -257,11 +257,32 @@ describe('open room', () => {
     expect((await listRooms(c)).rooms).toEqual([]);
   });
 
+  test('sending to an open room needs an open subscription', async () => {
+    await start({
+      authorize: ({ user: u, room, action, allowed }) =>
+        allowed && !(u.id === 'c' && room.id === 'o3' && action === 'join'),
+    });
+    await server!.createRoom({ id: 'o3', kind: 'open' });
+    const a = await user('a');
+    const c = await user('c');
+    await ok(a, { type: 'open', roomId: 'o3' }, 'open.result');
+    expect(await errorCode(c, { type: 'open', roomId: 'o3' })).toBe('forbidden');
+    const raw = { type: 'send', roomId: 'o3', text: 'sneaky', tempId: 'sx' };
+    expect(await errorCode(c, raw)).toBe('forbidden');
+    // a lobby subscriber who never opened o3 is refused too
+    const b = await user('b');
+    expect(await errorCode(b, { ...raw, tempId: 'sy' })).toBe('forbidden');
+    await probe(c, a);
+    expect(await none(a, 'message')).toBe(true);
+    expect(await storage.getMessages('o3', { limit: 10 })).toEqual([]);
+  });
+
   test('close stops delivery; unknown close is ignored', async () => {
     await start();
     await server!.createRoom({ id: 'o2', kind: 'open' });
     const a = await user('a');
     const c = await user('c');
+    await ok(a, { type: 'open', roomId: 'o2' }, 'open.result');
     await ok(c, { type: 'open', roomId: 'o2' }, 'open.result');
     c.send(j({ v: 1, type: 'close', roomId: 'o2' }));
     c.send(j({ v: 1, type: 'close', roomId: 'nope' }));

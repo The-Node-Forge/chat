@@ -265,6 +265,10 @@ export function createHandlers(deps: { now?: () => number } = {}): HandlerFactor
       }
       const room = await loadRoom(frame.roomId);
       await requireAllowed(user, room, 'send');
+      // open rooms admit senders only through open, where join is checked
+      if (room.kind === 'open' && !conn.subscriptions.has(room.id)) {
+        throw new ChatError('forbidden', 'room is not open');
+      }
 
       const key = `${user.id}:${frame.tempId}`;
       const { message, fresh } = await saveOnce(key, () => ({
