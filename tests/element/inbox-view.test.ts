@@ -70,7 +70,7 @@ function setup(
     onSelect,
     onError,
   });
-  const fire = (ev: string, x: Message | ReadState) =>
+  const fire = (ev: string, x: Message | ReadState | string) =>
     (handlers[ev] ?? []).forEach((f) => f(x as never));
   return { container, view, listRooms, onSelect, onError, fire, offs, handlers };
 }
@@ -217,18 +217,155 @@ describe('renderInbox', () => {
     ).toBe('joined');
   });
 
-  it('refreshes for a message in an unknown room, coalescing bursts', async () => {
+  it('refreshes once for a burst of messages in an unknown room', async () => {
+    jest.useFakeTimers();
+    try {
+      const t = setup([
+        { rooms: [summary('a')], hasMore: false },
+        { rooms: [summary('z'), summary('a')], hasMore: false },
+      ]);
+      await flush();
+      t.fire('message', msg('z', 'hello'));
+      t.fire('message', msg('z', 'hello again'));
+      jest.advanceTimersByTime(1);
+      await flush();
+      expect(t.listRooms).toHaveBeenCalledTimes(2);
+      expect(names(t.container)).toHaveLength(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('throttles unknown-room refreshes and remembers rooms not returned', async () => {
+    jest.useFakeTimers();
+    try {
+      const t = setup([{ rooms: [summary('a')], hasMore: false }]);
+      await flush();
+      t.fire('message', msg('z', 'one'));
+      jest.advanceTimersByTime(1);
+      await flush();
+      expect(t.listRooms).toHaveBeenCalledTimes(2);
+      // z was not returned, so it no longer triggers
+      t.fire('message', msg('z', 'two'));
+      t.fire('message', msg('y', 'three'));
+      jest.advanceTimersByTime(1000);
+      await flush();
+      expect(t.listRooms).toHaveBeenCalledTimes(2);
+      jest.advanceTimersByTime(1100);
+      await flush();
+      expect(t.listRooms).toHaveBeenCalledTimes(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps a message that arrives during a refresh', async () => {
+    const t = setup([{ rooms: [summary('a', 0), summary('b', 0)], hasMore: false }]);
+    await flush();
+    let resolve!: (v: { rooms: RoomSummary[]; hasMore: boolean }) => void;
+    t.listRooms.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
+    const p = t.view.refresh();
+    t.fire('message', msg('b', 'live', 'u2', 99));
+    resolve({ rooms: [summary('a', 0), summary('b', 0)], hasMore: false });
+    await p;
+    expect(names(t.container)).toEqual(['Alex', 'Alex']);
+    const first = t.container.querySelector('[data-part~="roomItem"]');
+    expect(first?.querySelector('[data-part~="roomPreview"]')?.textContent).toBe(
+      'live',
+    );
+    expect(badge(t.container, 0)?.textContent).toBe('1');
+  });
+
+  it('reruns once when refreshed during a refresh', async () => {
+    const t = setup([{ rooms: [summary('a')], hasMore: false }]);
+    await flush();
+    let resolve!: (v: { rooms: RoomSummary[]; hasMore: boolean }) => void;
+    t.listRooms.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
+    const p = t.view.refresh();
+    void t.view.refresh();
+    void t.view.refresh();
+    resolve({ rooms: [summary('a')], hasMore: false });
+    await p;
+    await flush();
+    expect(t.listRooms).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps a read that arrives during a refresh', async () => {
+    const t = setup([{ rooms: [summary('a', 4)], hasMore: false }]);
+    await flush();
+    let resolve!: (v: { rooms: RoomSummary[]; hasMore: boolean }) => void;
+    t.listRooms.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
+    const p = t.view.refresh();
+    t.fire('read', { roomId: 'a', readerKey: 'me', messageId: 'm' });
+    resolve({ rooms: [summary('a', 4)], hasMore: false });
+    await p;
+    expect(badge(t.container)).toBeNull();
+  });
+
+  it('ignores a duplicate delivery of the last message', async () => {
+    const t = setup([{ rooms: [summary('a', 1)], hasMore: false }]);
+    await flush();
+    t.fire('message', msg('a', 'fresh', 'u2', 20));
+    expect(badge(t.container)?.textContent).toBe('2');
+    t.fire('message', msg('a', 'fresh', 'u2', 20));
+    expect(badge(t.container)?.textContent).toBe('2');
+  });
+
+  it('refreshes when the client reconnects', async () => {
+    const t = setup([{ rooms: [summary('a')], hasMore: false }]);
+    await flush();
+    t.fire('status', 'reconnecting');
+    expect(t.listRooms).toHaveBeenCalledTimes(1);
+    t.fire('status', 'open');
+    await flush();
+    expect(t.listRooms).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats a whitespace title as missing', async () => {
     const t = setup([
-      { rooms: [summary('a')], hasMore: false },
-      { rooms: [summary('z'), summary('a')], hasMore: false },
+      { rooms: [summary('a', 0, 'x', { meta: { title: '   ' } })], hasMore: false },
     ]);
     await flush();
-    t.fire('message', msg('z', 'hello'));
-    t.fire('message', msg('z', 'hello again'));
+    expect(names(t.container)).toEqual(['Alex']);
+  });
+
+  it('allows one load more request at a time and clears errors on success', async () => {
+    const t = setup([{ rooms: [summary('a')], hasMore: true }]);
     await flush();
-    expect(names(t.container)).toHaveLength(2);
-    expect(t.listRooms.mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(t.listRooms.mock.calls.length).toBeLessThanOrEqual(3);
+    t.view.showError({ code: 'x', message: 'old' });
+    const more = t.container.querySelector(
+      '[data-part~="loadMore"]',
+    ) as HTMLButtonElement;
+    more.click();
+    more.click();
+    await flush();
+    expect(t.listRooms).toHaveBeenCalledTimes(2);
+    expect(t.container.querySelector('[data-part~="error"]')).toHaveProperty(
+      'hidden',
+      true,
+    );
+  });
+
+  it('reports a repeated failure once until a success', async () => {
+    const t = setup([{ rooms: [], hasMore: false }]);
+    await flush();
+    t.listRooms.mockRejectedValue(new Error('down'));
+    await t.view.refresh();
+    await t.view.refresh();
+    expect(t.onError).toHaveBeenCalledTimes(1);
+    t.listRooms.mockResolvedValue({ rooms: [], hasMore: false });
+    await t.view.refresh();
+    t.listRooms.mockRejectedValue(new Error('down'));
+    await t.view.refresh();
+    expect(t.onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses no inline styles', async () => {
+    const t = setup([{ rooms: [summary('a', 2)], hasMore: true }]);
+    await flush();
+    expect(t.container.querySelectorAll('[style]')).toHaveLength(0);
+    const list = t.container.querySelector('[data-part~="roomList"]');
+    expect(list?.getAttribute('role')).toBe('list');
   });
 
   it('resets the badge on a read by the current user only', async () => {
@@ -326,14 +463,16 @@ describe('renderInbox', () => {
     let resolve!: (v: { rooms: RoomSummary[]; hasMore: boolean }) => void;
     const t = setup([{ rooms: [], hasMore: false }]);
     await flush();
+    const root = t.container.firstElementChild!;
     t.listRooms.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
     const p = t.view.refresh();
     t.view.destroy();
     resolve({ rooms: [summary('a')], hasMore: false });
     await p;
+    expect(root.querySelectorAll('li')).toHaveLength(0);
     expect(t.container.children).toHaveLength(0);
-    expect(t.offs).toHaveBeenCalledTimes(2);
-    expect(t.handlers['message']).toHaveLength(0);
-    expect(t.handlers['read']).toHaveLength(0);
+    expect(t.offs).toHaveBeenCalledTimes(3);
+    for (const ev of ['message', 'read', 'status'])
+      expect(t.handlers[ev]).toHaveLength(0);
   });
 });

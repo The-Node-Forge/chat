@@ -783,4 +783,22 @@ describe('<node-chat view="inbox">', () => {
     el.classNames = { roomItem: 'p-3' };
     expect(el.querySelectorAll('.p-3')).toHaveLength(2);
   });
+
+  it('switches between room and inbox when view changes', async () => {
+    const { el, s } = await inbox();
+    expect(items(el)).toHaveLength(2);
+    el.setAttribute('room', 'r1');
+    el.setAttribute('view', 'room');
+    await flush();
+    const s2 = FakeSocket.last;
+    s2.open();
+    s2.serverSend({ v: 1, type: 'ready', user: me });
+    await flush();
+    replyOpen(s2, 'r1', [msg('m1')]);
+    await flush();
+    expect(items(el)).toHaveLength(0);
+    expect(q(el, 'bubbleOther')?.textContent).toContain('text m1');
+    expect(el.querySelectorAll('[style]')).toHaveLength(0);
+    void s;
+  });
 });

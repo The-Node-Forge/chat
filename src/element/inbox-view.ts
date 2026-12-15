@@ -1,7 +1,7 @@
 import type { ChatClient } from '../client/chat-client.js';
 import { teamReaderKey } from '../shared/protocol.js';
 import { SYSTEM_USER_ID } from '../shared/types.js';
-import type { RoomSummary } from '../shared/types.js';
+import type { Message, ReadState, RoomSummary } from '../shared/types.js';
 import { applyPart } from './class-names.js';
 import type { ClassNames, Part } from './class-names.js';
 import { toErrorDetail } from './room-view.js';
@@ -23,6 +23,7 @@ export type InboxInstance = {
 
 const PREVIEW_MAX = 80;
 const BADGE_MAX = 99;
+const UNKNOWN_REFRESH_MS = 2000;
 
 export function previewText(text: string): string {
   const chars = Array.from(text);
@@ -46,6 +47,15 @@ export function renderInbox(
   let destroyed = false;
   let refreshing = false;
   let again = false;
+  let errored = false;
+  let loadingMore = false;
+  // live events seen while a refresh is in flight, replayed on its result
+  let replay: Array<() => void> = [];
+  // rooms an event asked about, and rooms a refresh did not return
+  const wanted = new Set<string>();
+  const missing = new Set<string>();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let lastUnknownRefresh = 0;
 
   function make<K extends keyof HTMLElementTagNameMap>(
     tag: K,
@@ -57,8 +67,8 @@ export function renderInbox(
   }
 
   const root = make('div', 'inbox');
-  const list = doc.createElement('ul');
-  list.style.cssText = 'margin: 0; padding: 0; list-style: none;';
+  const list = make('ul', 'roomList');
+  list.setAttribute('role', 'list');
   const empty = make('div', 'empty');
   empty.textContent = 'No conversations yet';
   const error = make('div', 'error');
@@ -73,7 +83,7 @@ export function renderInbox(
 
   function nameOf(s: RoomSummary): string {
     const title = s.room.meta?.['title'];
-    if (typeof title === 'string' && title) return title;
+    if (typeof title === 'string' && title.trim()) return title;
     const other = s.room.members.find((m) => m !== me);
     return (other && client.profile(other)?.name) || s.room.id;
   }
@@ -104,7 +114,9 @@ export function renderInbox(
 
   function fail(e: unknown): void {
     const detail = toErrorDetail(e);
-    ctx.onError?.(detail);
+    // report once until something succeeds
+    if (!errored) ctx.onError?.(detail);
+    errored = true;
     showError(detail);
   }
 
@@ -120,11 +132,22 @@ export function renderInbox(
     }
     refreshing = true;
     const run = ++seq;
+    replay = [];
+    const asked = new Set(wanted);
+    wanted.clear();
     try {
       const res = await client.listRooms();
       if (destroyed || run !== seq) return;
       items = res.rooms;
       ({ hasMore } = res);
+      const events = replay;
+      replay = [];
+      for (const apply of events) apply();
+      for (const id of asked) {
+        if (!items.some((s) => s.room.id === id)) missing.add(id);
+      }
+      for (const s of items) missing.delete(s.room.id);
+      errored = false;
       error.hidden = true;
       renderItems();
     } catch (e) {
@@ -140,7 +163,8 @@ export function renderInbox(
 
   loadMore.addEventListener('click', () => {
     const last = items[items.length - 1];
-    if (!last) return;
+    if (!last || loadingMore) return;
+    loadingMore = true;
     const run = seq;
     client
       .listRooms({ before: { at: last.room.lastMessageAt, id: last.room.id } })
@@ -149,39 +173,70 @@ export function renderInbox(
         const known = new Set(items.map((s) => s.room.id));
         items = [...items, ...res.rooms.filter((s) => !known.has(s.room.id))];
         ({ hasMore } = res);
+        errored = false;
+        error.hidden = true;
         renderItems();
       })
       .catch((e: unknown) => {
         if (!destroyed) fail(e);
+      })
+      .finally(() => {
+        loadingMore = false;
       });
   });
 
+  // at most one refresh per interval for rooms the list does not know
+  function refreshForUnknown(roomId: string): void {
+    if (missing.has(roomId)) return;
+    wanted.add(roomId);
+    if (timer) return;
+    const delay = Math.max(0, lastUnknownRefresh + UNKNOWN_REFRESH_MS - Date.now());
+    timer = setTimeout(() => {
+      timer = null;
+      lastUnknownRefresh = Date.now();
+      void refresh();
+    }, delay);
+  }
+
+  function applyMessage(m: Message): void {
+    const i = items.findIndex((s) => s.room.id === m.roomId);
+    if (i < 0) {
+      refreshForUnknown(m.roomId);
+      return;
+    }
+    const s = items[i]!;
+    if (s.lastMessage?.id === m.id) return;
+    const mine = m.userId === me || m.userId === SYSTEM_USER_ID;
+    const next: RoomSummary = {
+      room: { ...s.room, lastMessageAt: m.createdAt },
+      lastMessage: m,
+      unread: mine ? s.unread : s.unread + 1,
+    };
+    items = [next, ...items.slice(0, i), ...items.slice(i + 1)];
+    renderItems();
+  }
+
+  function applyRead(r: ReadState): void {
+    const s = items.find((x) => x.room.id === r.roomId);
+    if (!s || s.unread === 0) return;
+    const { team, members } = s.room;
+    const viaTeam = !!team && myTeams.includes(team) && !members.includes(me);
+    const key = viaTeam ? teamReaderKey(team) : me;
+    if (r.readerKey !== key) return;
+    s.unread = 0;
+    renderItems();
+  }
+
+  const live = (apply: () => void): void => {
+    apply();
+    if (refreshing) replay.push(apply);
+  };
+
   const offs = [
-    client.on('message', (m) => {
-      const i = items.findIndex((s) => s.room.id === m.roomId);
-      if (i < 0) {
-        void refresh();
-        return;
-      }
-      const s = items[i]!;
-      const mine = m.userId === me || m.userId === SYSTEM_USER_ID;
-      const next: RoomSummary = {
-        room: { ...s.room, lastMessageAt: m.createdAt },
-        lastMessage: m,
-        unread: mine ? s.unread : s.unread + 1,
-      };
-      items = [next, ...items.slice(0, i), ...items.slice(i + 1)];
-      renderItems();
-    }),
-    client.on('read', (r) => {
-      const s = items.find((x) => x.room.id === r.roomId);
-      if (!s || s.unread === 0) return;
-      const { team, members } = s.room;
-      const viaTeam = !!team && myTeams.includes(team) && !members.includes(me);
-      const key = viaTeam ? teamReaderKey(team) : me;
-      if (r.readerKey !== key) return;
-      s.unread = 0;
-      renderItems();
+    client.on('message', (m) => live(() => applyMessage(m))),
+    client.on('read', (r) => live(() => applyRead(r))),
+    client.on('status', (st) => {
+      if (st === 'open') void refresh();
     }),
   ];
 
@@ -201,6 +256,7 @@ export function renderInbox(
     showError,
     destroy() {
       destroyed = true;
+      if (timer) clearTimeout(timer);
       for (const off of offs) off();
       root.remove();
     },

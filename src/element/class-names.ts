@@ -20,6 +20,7 @@ export const PARTS = [
   'sendButton',
   'error',
   'inbox',
+  'roomList',
   'roomItem',
   'roomName',
   'roomPreview',

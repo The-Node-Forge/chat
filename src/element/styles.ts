@@ -99,6 +99,7 @@ export const DEFAULT_CSS: string = [
   `@media (prefers-color-scheme: dark) {\n${rule([p('error')], 'color: #fecaca; background: #7f1d1d;')}}
 `,
   rule([p('inbox')], 'overflow-y: auto;'),
+  rule([p('roomList')], 'margin: 0; padding: 0; list-style: none;'),
   rule(
     [p('roomItem')],
     'display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 12px; text-align: left; font: inherit; color: inherit; background: transparent; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--chat-fg) 10%, transparent); cursor: pointer;',
