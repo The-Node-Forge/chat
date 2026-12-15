@@ -11,3 +11,6 @@ export type {
   RoomSummary,
   ErrorCode,
 } from '../shared/types.js';
+export { memoryStorage } from './storage/memory.js';
+export { storageConformance } from './storage/conformance.js';
+export type { ChatStorage } from './storage/types.js';
