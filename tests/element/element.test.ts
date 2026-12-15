@@ -674,3 +674,113 @@ describe('<node-chat>', () => {
     b.close();
   });
 });
+
+describe('<node-chat view="inbox">', () => {
+  const summaries = (...ids: string[]) =>
+    ids.map((id) => ({
+      room: roomOf(id),
+      lastMessage: msg(`m-${id}`, id),
+      unread: 1,
+    }));
+  const replyRooms = (s: FakeSocket, ids: string[]) => {
+    const f = sentOf(s, 'rooms').pop()!;
+    s.serverSend({
+      v: 1,
+      reqId: f['reqId'],
+      type: 'rooms.result',
+      rooms: summaries(...ids),
+      hasMore: false,
+    });
+  };
+  const items = (el: HTMLElement) =>
+    Array.from(el.querySelectorAll<HTMLElement>('[data-part~="roomItem"]'));
+
+  async function inbox() {
+    const made = create({ url: 'ws://chat', view: 'inbox' }, { token: 'tok' });
+    const s = await ready();
+    replyRooms(s, ['r1', 'r2']);
+    await flush();
+    return { ...made, s };
+  }
+
+  it('shows the inbox and fires chat-ready', async () => {
+    const { el, events } = await inbox();
+    expect(items(el)).toHaveLength(2);
+    expect(q(el, 'root')).toBeNull();
+    expect(events['chat-ready']).toHaveLength(1);
+  });
+
+  it('opens the room on select, then goes back to a refreshed inbox', async () => {
+    const { el, s } = await inbox();
+    items(el)[0]!.click();
+    await flush();
+    replyOpen(s, 'r1', [msg('m1')]);
+    await flush();
+    expect(q(el, 'inbox')).toBeNull();
+    expect(q(el, 'bubbleOther')?.textContent).toContain('text m1');
+    q(el, 'back')!.click();
+    await flush();
+    expect(closedRooms(s)).toEqual(['r1']);
+    expect(q(el, 'root')).toBeNull();
+    replyRooms(s, ['r2']);
+    await flush();
+    expect(items(el)).toHaveLength(1);
+    expect(sentOf(s, 'rooms')).toHaveLength(2);
+  });
+
+  it('keeps the inbox when room-select is prevented', async () => {
+    const { el, s } = await inbox();
+    const seen: unknown[] = [];
+    el.addEventListener('room-select', (e) => {
+      seen.push((e as CustomEvent).detail);
+      e.preventDefault();
+    });
+    items(el)[1]!.click();
+    await flush();
+    expect(seen).toEqual([{ roomId: 'r2' }]);
+    expect(sentOf(s, 'open')).toHaveLength(0);
+    expect(items(el)).toHaveLength(2);
+  });
+
+  it('reports a failed open and keeps the inbox', async () => {
+    const { el, s, events } = await inbox();
+    items(el)[0]!.click();
+    await flush();
+    s.serverSend({
+      v: 1,
+      reqId: openFor(s, 'r1')['reqId'],
+      type: 'error',
+      code: 'forbidden',
+      message: 'no access',
+    });
+    await flush();
+    expect(events['chat-error']).toHaveLength(1);
+    expect(items(el)).toHaveLength(2);
+    expect(q(el, 'error')?.textContent).toBe('no access');
+  });
+
+  it('releases a room that resolves after the element moved on', async () => {
+    const client = createChatClient({
+      url: 'ws://a',
+      token: 't',
+      WebSocket: asWebSocket,
+    });
+    const { el } = create({ view: 'inbox' }, { client });
+    const s = await ready();
+    replyRooms(s, ['r1']);
+    await flush();
+    items(el)[0]!.click();
+    await flush();
+    el.remove();
+    replyOpen(s, 'r1');
+    await flush();
+    expect(closedRooms(s)).toEqual(['r1']);
+    client.close();
+  });
+
+  it('applies class names to the inbox', async () => {
+    const { el } = await inbox();
+    el.classNames = { roomItem: 'p-3' };
+    expect(el.querySelectorAll('.p-3')).toHaveLength(2);
+  });
+});

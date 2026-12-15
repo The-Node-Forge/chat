@@ -3,6 +3,8 @@ import type { ChatClient } from '../client/chat-client.js';
 import type { RoomHandle } from '../client/room.js';
 import { applyPart } from './class-names.js';
 import type { ClassNames } from './class-names.js';
+import { renderInbox } from './inbox-view.js';
+import type { InboxInstance } from './inbox-view.js';
 import { renderRoom, toErrorDetail } from './room-view.js';
 import type { ChatErrorDetail, RoomViewInstance } from './room-view.js';
 import { ensureStyles } from './styles.js';
@@ -32,6 +34,7 @@ function createElementClass(): CustomElementConstructor {
     private ready = false;
     private handle: RoomHandle | null = null;
     private view: RoomViewInstance | null = null;
+    private inbox: InboxInstance | null = null;
     private fallback: { root: HTMLElement; error: HTMLElement } | null = null;
     private offs: Array<() => void> = [];
     private runSeq = 0;
@@ -64,6 +67,7 @@ function createElementClass(): CustomElementConstructor {
     set classNames(value: ClassNames) {
       this.classNamesValue = value ?? {};
       this.view?.setClassNames(this.classNamesValue);
+      this.inbox?.setClassNames(this.classNamesValue);
       if (this.fallback) this.applyFallbackParts(this.fallback);
     }
 
@@ -112,6 +116,7 @@ function createElementClass(): CustomElementConstructor {
       const detail = toErrorDetail(e);
       this.emit('chat-error', detail);
       if (this.view) this.view.showError(detail);
+      else if (this.inbox) this.inbox.showError(detail);
       else this.showFallbackError(detail);
     }
 
@@ -184,6 +189,8 @@ function createElementClass(): CustomElementConstructor {
     }
 
     private closeRoom(): void {
+      this.inbox?.destroy();
+      this.inbox = null;
       this.view?.destroy();
       this.view = null;
       this.handle?.close();
@@ -198,6 +205,11 @@ function createElementClass(): CustomElementConstructor {
       const roomId = this.getAttribute('room');
       // only called once connected
       const client = this.active!;
+      if (this.getAttribute('view') === 'inbox') {
+        this.showInbox();
+        if (first) this.emit('chat-ready', { user: client.user });
+        return;
+      }
       if (!roomId) {
         if (first) this.emit('chat-ready', { user: client.user });
         return;
@@ -219,7 +231,47 @@ function createElementClass(): CustomElementConstructor {
       if (first) this.emit('chat-ready', { user: client.user });
     }
 
-    private renderView(h: RoomHandle): void {
+    private showInbox(): void {
+      this.inbox = renderInbox(this, this.active!, {
+        classNames: this.classNamesValue,
+        onSelect: (id) => void this.selectRoom(id),
+        onError: (d) => this.emit('chat-error', d),
+      });
+    }
+
+    private async selectRoom(roomId: string): Promise<void> {
+      const proceed = this.dispatchEvent(
+        new CustomEvent('room-select', {
+          detail: { roomId },
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+        }),
+      );
+      if (!proceed) return;
+      this.roomSeq += 1;
+      const seq = this.roomSeq;
+      let h: RoomHandle;
+      try {
+        h = await this.active!.openRoom(roomId);
+      } catch (e) {
+        if (seq === this.roomSeq) this.fail(e);
+        return;
+      }
+      if (seq !== this.roomSeq) {
+        h.close();
+        return;
+      }
+      this.closeRoom();
+      this.handle = h;
+      this.renderView(h, () => {
+        this.roomSeq += 1;
+        this.closeRoom();
+        this.showInbox();
+      });
+    }
+
+    private renderView(h: RoomHandle, onBack?: () => void): void {
       this.view?.destroy();
       this.clearFallback();
       const client = this.active!;
@@ -228,6 +280,7 @@ function createElementClass(): CustomElementConstructor {
         profile: (id) => client.profile(id),
         classNames: this.classNamesValue,
         placeholder: this.getAttribute('placeholder') ?? DEFAULT_PLACEHOLDER,
+        onBack,
         onError: (d) => this.emit('chat-error', d),
       });
     }
