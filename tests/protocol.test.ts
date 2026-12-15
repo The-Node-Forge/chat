@@ -202,9 +202,9 @@ test('constants and helpers', () => {
 });
 
 test.each([
-  ['x'.repeat(4000) + '\n'],
-  ['   ' + 'x'.repeat(4000)],
-  ['  ' + 'x'.repeat(4000) + '  \n'],
+  [`${'x'.repeat(4000)}\n`],
+  [`   ${'x'.repeat(4000)}`],
+  [`  ${'x'.repeat(4000)}  \n`],
 ])('length limit applies after trimming, text returned untouched', (text) => {
   const r = parseClientFrame(
     j({ v, type: 'send', reqId: 'r', roomId: 'a', text, tempId: 't' }),
@@ -213,7 +213,7 @@ test.each([
 });
 
 test('4001 chars after trimming is rejected', () => {
-  const text = ' ' + 'x'.repeat(4001);
+  const text = ` ${'x'.repeat(4001)}`;
   const r = parseClientFrame(
     j({ v, type: 'send', reqId: 'r', roomId: 'a', text, tempId: 't' }),
   );
