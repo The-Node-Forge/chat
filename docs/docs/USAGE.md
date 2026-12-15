@@ -1,22 +1,364 @@
 ---
 title: Usage
-description: Basic example and config.
+description: Quick start, recipes, storage and styling.
 sidebar_position: 3
 ---
 
-### Basic Example
+## Quick start
 
-```js
-const pkg = require('package-name');
-pkg.doSomething();
+Server (Node):
+
+```ts
+import { createServer } from 'node:http';
+import { createChatServer } from '@the-node-forge/chat/server';
+
+const http = createServer(app); // your existing server
+
+const chat = createChatServer({
+  server: http,
+  path: '/chat',
+  // called once per connection with the token the browser sends
+  authenticate: async (token) => {
+    const session = await lookupSession(token); // your own auth
+    return session ? { id: session.userId, name: session.name } : null;
+  },
+});
+
+http.listen(3000);
+
+// rooms are always created by your server code, never by clients
+await chat.createRoom({ id: 'welcome', kind: 'open' });
 ```
 
-### Configuration
+Browser (ESM):
 
-```json
-{
-  "option": "value"
+```html
+<node-chat url="wss://example.com/chat" room="welcome"></node-chat>
+
+<script type="module">
+  import { defineChatElement } from '@the-node-forge/chat/element';
+
+  defineChatElement();
+  document.querySelector('node-chat').token = await fetchChatToken();
+</script>
+```
+
+Browser (script tag, no build step):
+
+```html
+<script src="https://unpkg.com/@the-node-forge/chat/dist/browser/element.js"></script>
+<node-chat id="chat" url="wss://example.com/chat" room="welcome"></node-chat>
+<script>
+  document.getElementById('chat').token = 'the-token-from-your-app';
+</script>
+```
+
+The bundle registers `<node-chat>` as soon as it loads. The token is a JavaScript
+property, not an attribute, so it never shows up in your HTML. In `url` mode the
+element waits until `token` is set before it connects.
+
+## Recipes
+
+### Marketplace: a private room per buyer and seller
+
+```ts
+const chat = createChatServer({
+  server: http,
+  authenticate: async (token) => lookupUser(token),
+});
+
+// when a buyer contacts a seller; calling it again returns the same room
+const { room } = await chat.createRoom({
+  id: `listing-${listing.id}:${buyer.id}`,
+  kind: 'private',
+  members: [buyer.id, seller.id],
+  meta: { listingId: listing.id, title: listing.title },
+});
+```
+
+```html
+<node-chat url="wss://example.com/chat" room="listing-42:buyer-9"></node-chat>
+```
+
+Show every conversation a user is in with the inbox view:
+
+```html
+<node-chat url="wss://example.com/chat" view="inbox"></node-chat>
+```
+
+### Support: a team inbox
+
+Each customer gets one private room tagged with a team. Anyone whose `authenticate`
+result lists that team can see, read and reply in all of the team's rooms without
+being a member. Read state is shared: when one agent reads a room it counts as read
+for all agents, and the customer sees "Seen by Support".
+
+```ts
+const chat = createChatServer({
+  server: http,
+  teams: { support: { name: 'Support' } }, // display name for the team
+  authenticate: async (token) => {
+    const u = await lookupUser(token);
+    if (!u) return null;
+    return {
+      id: u.id,
+      name: u.name,
+      teams: u.isAgent ? ['support'] : [],
+    };
+  },
+});
+
+// when a customer opens the support widget
+await chat.createRoom({
+  id: `support-${customer.id}`,
+  kind: 'private',
+  members: [customer.id],
+  team: 'support',
+  meta: { title: customer.name },
+});
+```
+
+```html
+<!-- customer -->
+<node-chat url="wss://example.com/chat" room="support-123"></node-chat>
+
+<!-- agent: all team rooms, most recent first, with unread counts -->
+<node-chat url="wss://example.com/chat" view="inbox"></node-chat>
+```
+
+### Open room: a public chat room
+
+```ts
+await chat.createRoom({ id: 'lobby', kind: 'open', meta: { title: 'Lobby' } });
+```
+
+```html
+<node-chat url="wss://example.com/chat" room="lobby"></node-chat>
+```
+
+Open rooms are visitor style. A connection is in the room only while it has the room
+open. There is no lasting membership, no unread count and no "seen". People get live
+messages plus recent history. By default any signed-in user may enter; use
+`authorize` to narrow that. Live delivery to an open room is not re-checked against
+`authorize` until the visitor reopens it.
+
+## Authentication
+
+1. Your page gets a token from your own app (cookie, session, JWT, anything).
+2. The browser passes it to the element (`el.token = ...`) or the client
+   (`token: () => getToken()`).
+3. The first frame on the socket is `auth`. The server calls your `authenticate`
+   function. Returning `null` (or throwing) closes the connection.
+
+`authenticate` returns `{ id, name?, avatarUrl?, teams? }`. The package keeps a
+display snapshot (`id`, `name`, `avatarUrl`) of each user who connects, never
+credentials. If someone has never connected (for example the other side of a
+marketplace room you created from the server), supply `resolveUsers(ids)`.
+
+By default only members can access a private room, and anyone signed in can enter an
+open room. To change that, pass `authorize`:
+
+```ts
+createChatServer({
+  // ...
+  authorize: ({ user, room, action, allowed }) => {
+    // action is 'view' | 'send' | 'join'; allowed is the built-in answer
+    if (room.meta?.['banned'] === user.id) return false;
+    return allowed;
+  },
+});
+```
+
+`origins: ['https://example.com']` rejects browsers whose `Origin` header is not in
+the list. Clients without an `Origin` header (non-browser clients) are allowed, so
+this is protection against other websites, not a replacement for `authenticate`.
+
+## Storage
+
+```ts
+import { memoryStorage, sqliteStorage } from '@the-node-forge/chat/server';
+
+createChatServer({ /* ... */ storage: memoryStorage() }); // default, lost on restart
+createChatServer({ /* ... */ storage: sqliteStorage({ file: 'chat.db' }) });
+```
+
+`sqliteStorage` uses Node's built-in `node:sqlite`, loaded only when you call it.
+Notes:
+
+- On Node 22 and 24 `node:sqlite` is still flagged experimental and Node prints a
+  warning when it loads. Other users never see it.
+- It is single-process: run one server process per database file.
+- Omit `file` for an in-memory database.
+
+### Writing your own adapter
+
+Implement the `ChatStorage` interface (see `src/server/storage/types.ts`):
+
+```ts
+import type { ChatStorage } from '@the-node-forge/chat/server';
+
+export function postgresStorage(pool: Pool): ChatStorage {
+  return {
+    async createRoom(room) {
+      /* insert, return false if the id exists */
+    },
+    async getRoom(id) {
+      /* ... */
+    },
+    async setMembers(roomId, members) {
+      /* ... */
+    },
+    async listRooms({ userId, teams, limit, before }) {
+      /* ... */
+    },
+    async saveMessage(message) {
+      /* also bump the room's lastMessageAt */
+    },
+    async getMessages(roomId, { limit, before, after }) {
+      /* oldest first */
+    },
+    async countUnread(roomId, { after, excludeUserId, onlyFromUserIds }) {
+      /* ... */
+    },
+    async setRead(state) {
+      /* ignore if older than the stored one */
+    },
+    async getReads(roomId) {
+      /* ... */
+    },
+    async saveProfiles(profiles) {
+      /* upsert */
+    },
+    async getProfiles(ids) {
+      /* unknown ids omitted */
+    },
+    async close() {
+      /* optional */
+    },
+  };
 }
 ```
 
-For API details, see [API_REFERENCE.md](API_REFERENCE.md).
+`storageConformance(create)` returns a list of `{ name, run }` cases that check an
+adapter against the behavior the server relies on. Plug it into any test runner:
+
+```ts
+import { storageConformance } from '@the-node-forge/chat/server';
+
+describe('postgresStorage', () => {
+  for (const { name, run } of storageConformance(() =>
+    postgresStorage(testPool()),
+  )) {
+    it(name, run);
+  }
+});
+```
+
+## The `<node-chat>` element
+
+Attributes:
+
+| Attribute     | Description                                           |
+| ------------- | ----------------------------------------------------- |
+| `url`         | WebSocket URL of your server.                         |
+| `room`        | Room id to open.                                      |
+| `view`        | `inbox` shows the room list instead of a single room. |
+| `placeholder` | Input placeholder text.                               |
+| `unstyled`    | Turns the default stylesheet off entirely.            |
+
+Properties:
+
+| Property     | Description                                                              |
+| ------------ | ------------------------------------------------------------------------ |
+| `token`      | String token for `authenticate`. In `url` mode the element waits for it. |
+| `classNames` | Classes per part, see below.                                             |
+| `client`     | A `ChatClient` to use instead of `url` and `token`.                      |
+
+Events (all bubble): `chat-ready` (`{ user }`), `chat-message` (the message),
+`chat-error` (`{ code, message }`), and a cancelable `room-select` (`{ roomId }`)
+fired in inbox view before a room opens.
+
+The element renders in the normal page DOM (no shadow DOM), sets message text with
+`textContent` only, and shows failed sends with a retry button.
+
+### Restyling with Tailwind
+
+Default styles use `:where(...)` selectors with zero specificity, so any class you
+add wins without `!important`. Pass classes per part:
+
+```js
+const chat = document.querySelector('node-chat');
+chat.classNames = {
+  root: 'rounded-2xl shadow-lg h-[600px]',
+  bubbleOwn: 'bg-emerald-600 text-white',
+  bubbleOther: 'bg-slate-100 text-slate-900',
+  input: 'border-slate-300 focus:ring-2 focus:ring-emerald-500',
+  sendButton: 'bg-emerald-600 hover:bg-emerald-700',
+};
+```
+
+Tailwind only generates classes it finds in your source files. Class names written in
+your own code, like the object above, are picked up by Tailwind's scanner, so they
+work as you would expect. The package's own files are not scanned, which is why
+classes are passed in rather than built in.
+
+Parts (also the `data-part` attribute on each element, for plain CSS):
+
+`root`, `header`, `title`, `back`, `list`, `empty`, `loadMore`, `bubble`,
+`bubbleOwn`, `bubbleOther`, `system`, `author`, `time`, `status`, `seen`, `typing`,
+`form`, `input`, `sendButton`, `error`, `inbox`, `roomList`, `roomItem`, `roomName`,
+`roomPreview`, `unreadBadge`.
+
+The list is exported as `PARTS`, with the `ClassNames` and `Part` types, from
+`@the-node-forge/chat/element`.
+
+### CSS variables
+
+Set these on the element or any ancestor for quick theming:
+
+| Variable           | Default (light)   | Meaning                          |
+| ------------------ | ----------------- | -------------------------------- |
+| `--chat-accent`    | `#4f46e5`         | Own bubbles, send button, links. |
+| `--chat-accent-fg` | `#ffffff`         | Text on top of the accent color. |
+| `--chat-bg`        | `#ffffff`         | Background.                      |
+| `--chat-fg`        | `#111827`         | Text color.                      |
+| `--chat-muted`     | `#f3f4f6`         | Other people's bubbles.          |
+| `--chat-radius`    | `12px`            | Corner radius.                   |
+| `--chat-font`      | system font stack | Font family.                     |
+| `--chat-height`    | `480px`           | Height of the box.               |
+
+Colors follow `prefers-color-scheme`. Add the `unstyled` attribute to drop all
+default styles and bring your own.
+
+## Headless client
+
+Build your own UI on the client, which has no DOM dependency and works anywhere
+`WebSocket` exists.
+
+```ts
+import { createChatClient } from '@the-node-forge/chat/client';
+
+const client = createChatClient({
+  url: 'wss://example.com/chat',
+  token: () => getToken(), // string or function, may be async; re-read on reconnect
+});
+await client.connect();
+
+const { rooms } = await client.listRooms(); // [{ room, lastMessage, unread }]
+const room = await client.openRoom('support-123');
+
+room.on('change', () => render(room.messages));
+await room.loadOlder(); // page back through history
+const pending = room.send('hello'); // optimistic; status 'sending' or 'failed'
+room.retry(pending.tempId);
+room.typing();
+room.markRead();
+room.unread();
+room.close();
+```
+
+Client options: `url`, `token`, `WebSocket` (custom implementation), `reconnect`
+(`{ minDelayMs, maxDelayMs }` or `false`) and `requestTimeoutMs`. It reconnects
+automatically with backoff, re-authenticates, and fetches messages missed while
+offline. Events on the client: `status`, `message`, `read`, `error`. Failed requests
+reject with `ChatRequestError`, which has a `code`.
