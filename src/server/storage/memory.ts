@@ -50,6 +50,7 @@ export function memoryStorage(): ChatStorage {
     },
     async saveMessage(message) {
       const list = messages.get(message.roomId) ?? [];
+      if (list.some((m) => m.id === message.id)) return;
       list.push(copy(message));
       list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       messages.set(message.roomId, list);

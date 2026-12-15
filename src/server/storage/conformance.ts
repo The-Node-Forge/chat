@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { createIdGenerator } from '../../shared/ids.js';
 import { SYSTEM_USER_ID } from '../../shared/types.js';
 import type { Message, Room } from '../../shared/types.js';
@@ -8,8 +10,12 @@ type Factory = () => Promise<ChatStorage> | ChatStorage;
 
 const show = (v: unknown) => JSON.stringify(v);
 
+// normalize so objects from another realm or with undefined keys compare structurally
+const plain = (v: unknown): unknown =>
+  v === undefined ? '[undefined]' : JSON.parse(JSON.stringify(v));
+
 function expectEqual(label: string, expected: unknown, actual: unknown): void {
-  if (show(expected) !== show(actual)) {
+  if (!isDeepStrictEqual(plain(expected), plain(actual))) {
     throw new Error(`${label}: expected ${show(expected)} got ${show(actual)}`);
   }
 }
@@ -120,15 +126,25 @@ export function storageConformance(create: Factory): Case[] {
       );
     }
     const seen: string[] = [];
+    const pages: string[][] = [];
     let before: { at: number; id: string } | undefined;
     for (let i = 0; i < 10; i++) {
       const page = await s.listRooms({ userId: 'u', teams: [], limit: 2, before });
       if (page.length === 0) break;
+      if (page.length > 2) {
+        throw new Error(`listRooms: limit 2 returned ${page.length} rooms`);
+      }
+      pages.push(ids(page));
       seen.push(...ids(page));
       const last = page[page.length - 1]!;
       before = { at: last.lastMessageAt, id: last.id };
     }
     expectEqual('listRooms paged', ['g', 'f', 'e', 'd', 'c', 'b', 'a'], seen);
+    expectEqual(
+      'listRooms pages',
+      [['g', 'f'], ['e', 'd'], ['c', 'b'], ['a']],
+      pages,
+    );
   });
 
   add('saveMessage bumps lastMessageAt', async (s) => {
@@ -163,6 +179,12 @@ export function storageConformance(create: Factory): Case[] {
       for (let i = 0; i < 20; i++) {
         const page = await s.getMessages('r', { limit: 50, before });
         if (page.length === 0) break;
+        const want = Math.min(50, 250 - collected.length);
+        if (page.length !== want) {
+          throw new Error(
+            `getMessages: limit 50 page ${i} expected ${want} messages got ${page.length}`,
+          );
+        }
         collected.unshift(...ids(page));
         before = page[0]!.id;
       }
@@ -244,6 +266,8 @@ export function storageConformance(create: Factory): Case[] {
     await s.setRead({ roomId: 'r', readerKey: 'a', messageId: m2.id });
     await s.setRead({ roomId: 'r', readerKey: 'a', messageId: m1.id });
     await s.setRead({ roomId: 'r', readerKey: 'team:x', messageId: m1.id });
+    await s.setRead({ roomId: 'r', readerKey: 'b', messageId: m1.id });
+    await s.setRead({ roomId: 'r', readerKey: 'b', messageId: m2.id });
     const reads = (await s.getReads('r')).sort((x, y) =>
       x.readerKey < y.readerKey ? -1 : 1,
     );
@@ -251,6 +275,7 @@ export function storageConformance(create: Factory): Case[] {
       'getReads',
       [
         { roomId: 'r', readerKey: 'a', messageId: m2.id },
+        { roomId: 'r', readerKey: 'b', messageId: m2.id },
         { roomId: 'r', readerKey: 'team:x', messageId: m1.id },
       ],
       reads,
@@ -272,6 +297,85 @@ export function storageConformance(create: Factory): Case[] {
       [{ id: 'a', name: 'Anna', avatarUrl: 'u' }, { id: 'b' }],
       got,
     );
+  });
+
+  // identical createdAt, saved out of id order: id order must win
+  const sameMs = async (s: ChatStorage) => {
+    await s.createRoom(room({ id: 'r', members: ['a'] }));
+    const nextId = createIdGenerator(() => 1_000_000);
+    const all: Message[] = ['a', 'b', 'a', 'b', 'a', 'b'].map((userId) => ({
+      id: nextId(),
+      roomId: 'r',
+      userId,
+      text: 'hi',
+      createdAt: 5000,
+    }));
+    for (const i of [3, 0, 5, 2, 4, 1]) await s.saveMessage(all[i]!);
+    return all;
+  };
+
+  add('getMessages follows id order for identical createdAt', async (s) => {
+    const all = await sameMs(s);
+    expectEqual('no cursor', ids(all), ids(await s.getMessages('r', { limit: 10 })));
+    expectEqual(
+      'newest 2',
+      ids(all.slice(4)),
+      ids(await s.getMessages('r', { limit: 2 })),
+    );
+    expectEqual(
+      'before',
+      ids(all.slice(1, 3)),
+      ids(await s.getMessages('r', { limit: 2, before: all[3]!.id })),
+    );
+    expectEqual(
+      'after',
+      ids(all.slice(3, 5)),
+      ids(await s.getMessages('r', { limit: 2, after: all[2]!.id })),
+    );
+  });
+
+  add('countUnread follows id order for identical createdAt', async (s) => {
+    const all = await sameMs(s);
+    expectEqual(
+      'countUnread after',
+      2,
+      await s.countUnread('r', { after: all[3]!.id }),
+    );
+    expectEqual(
+      'countUnread after + from b',
+      2,
+      await s.countUnread('r', { after: all[1]!.id, onlyFromUserIds: ['b'] }),
+    );
+  });
+
+  add('getMessages after honors limit', async (s) => {
+    await s.createRoom(room({ id: 'r', members: ['a'] }));
+    const make = messageFactory('r');
+    const all = Array.from({ length: 5 }, () => make('a'));
+    for (const m of all) await s.saveMessage(m);
+    const got = await s.getMessages('r', { limit: 2, after: all[0]!.id });
+    expectEqual('after limit', ids(all.slice(1, 3)), ids(got));
+  });
+
+  add('saveMessage with an existing id is a no-op', async (s) => {
+    await s.createRoom(room({ id: 'r', members: ['a'], lastMessageAt: 1 }));
+    const msg = messageFactory('r')('a', 'first');
+    await s.saveMessage(msg);
+    await s.saveMessage({ ...msg, text: 'second', createdAt: msg.createdAt + 500 });
+    const got = await s.getMessages('r', { limit: 10 });
+    expectEqual('messages after duplicate', [msg], got);
+    expectEqual(
+      'lastMessageAt',
+      msg.createdAt,
+      (await s.getRoom('r'))?.lastMessageAt,
+    );
+  });
+
+  add('unknown rooms are tolerated', async (s) => {
+    await s.setMembers('nope', ['a']);
+    expectEqual('getRoom after setMembers', null, await s.getRoom('nope'));
+    expectEqual('countUnread unknown room', 0, await s.countUnread('nope', {}));
+    expectEqual('getProfiles empty', [], await s.getProfiles([]));
   });
 
   return cases;

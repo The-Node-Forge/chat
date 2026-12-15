@@ -13,7 +13,8 @@ export interface ChatStorage {
     limit: number;
     before?: { at: number; id: string };
   }): Promise<Room[]>;
-  // also sets room.lastMessageAt = message.createdAt
+  // also sets room.lastMessageAt = message.createdAt; an id that already exists is a no-op
+  // (first write wins, lastMessageAt unchanged)
   saveMessage(message: Message): Promise<void>;
   // no cursor or before: newest `limit` older than before; after: oldest `limit` newer than after.
   // always returned oldest-first; ids compare as strings
