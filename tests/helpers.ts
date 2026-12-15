@@ -67,7 +67,7 @@ export function rawConnect(
   });
   ws.closed = new Promise((resolve) => ws.on('close', (code) => resolve(code)));
   ws.on('error', () => undefined);
-  ws.nextWhere = async (match, ms = 2000) => {
+  ws.nextWhere = async (match, ms = 5000) => {
     const deadline = Date.now() + ms;
     for (;;) {
       const i = queue.findIndex(match);

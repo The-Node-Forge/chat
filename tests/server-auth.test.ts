@@ -396,8 +396,10 @@ describe('upgrade', () => {
       ws.send(j({ v: 1, type: 'auth', token: 'u' }));
       await new Promise((r) => ws.once('message', r));
       expect(http1.listenerCount('upgrade')).toBe(2);
+      // listen first: the close can land before chat.close() resolves
+      const wsClosed = new Promise((r) => ws.once('close', r));
       await chat.close();
-      await new Promise((r) => ws.once('close', r));
+      await wsClosed;
       expect(http1.listenerCount('upgrade')).toBe(1);
       expect(http1.listening).toBe(true);
     } finally {
