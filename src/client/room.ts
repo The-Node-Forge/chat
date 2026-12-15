@@ -236,9 +236,22 @@ function createRoomHandle(
     p.msg = { ...p.msg, status };
   }
 
+  // a closed client will not reconnect by itself, so nothing held would go out
+  function failHeld(): void {
+    let any = false;
+    for (const p of pending) {
+      if (p.inFlight || p.msg.status === 'failed') continue;
+      setStatus(p, 'failed');
+      any = true;
+    }
+    if (any) changed();
+  }
+
   // the request's own timeout bounds each attempt; held sends have no timer
   function dispatch(p: Pending): void {
-    if (closed || syncing || p.inFlight || client.status !== 'open') return;
+    if (closed || p.inFlight) return;
+    if (client.status === 'closed') return failHeld();
+    if (syncing || client.status !== 'open') return;
     p.inFlight = true;
     p.lostInFlight = false;
     if (p.msg.status !== 'sending') {
@@ -263,7 +276,7 @@ function createRoomHandle(
         if (e instanceof ChatRequestError && e.code === 'timeout') {
           p.lostInFlight = true;
           // dropped: stays sending and goes out again after the reconnect
-          if (client.status !== 'open') return;
+          if (client.status !== 'open' && client.status !== 'closed') return;
         }
         setStatus(p, 'failed');
         changed();
@@ -347,6 +360,7 @@ function createRoomHandle(
   const offStatus = client.on('status', (s) => {
     if (s === 'open') void resync();
     else syncGen += 1;
+    if (s === 'closed') failHeld();
   });
 
   for (const r of init.reads) setRead(r);
@@ -383,7 +397,9 @@ function createRoomHandle(
 
   function retry(id: string): void {
     const p = pending.find((x) => x.msg.tempId === id);
-    if (closed || !p || p.msg.status !== 'failed') return;
+    if (closed || !p || p.msg.status !== 'failed' || client.status === 'closed') {
+      return;
+    }
     setStatus(p, 'sending');
     changed();
     dispatch(p);

@@ -399,6 +399,56 @@ describe('send', () => {
     expect(h.messages[0]).toMatchObject({ status: 'failed' });
   });
 
+  it.each([
+    ['a drop without reconnect', 1006],
+    ['an unauthorized close', 4001],
+    ['client.close()', 0],
+  ])('fails pending sends on %s, retryable after a reconnect', async (_n, code) => {
+    const c = createChatClient({
+      url: 'ws://x',
+      token: 'tok',
+      WebSocket: asWebSocket,
+      reconnect: false,
+    });
+    const p0 = c.connect();
+    await Promise.resolve();
+    const s = FakeSocket.last;
+    s.open();
+    s.serverSend({ v: 1, type: 'ready', user: me });
+    await p0;
+    const o = c.openRoom('r');
+    reply(s, lastSent(s, 'open'), openResult());
+    const h = await o;
+    const inFlight = h.send('one');
+    if (code === 0) c.close();
+    else s.serverClose(code);
+    await flush();
+    expect(c.status).toBe('closed');
+    const later = h.send('two');
+    await flush();
+    expect(h.messages.map((m) => ('status' in m ? m.status : 'sent'))).toEqual([
+      'failed',
+      'failed',
+    ]);
+    // retry stays failed while the client is closed
+    h.retry(later.tempId);
+    expect(h.messages[1]).toMatchObject({ status: 'failed' });
+
+    const p1 = c.connect();
+    await Promise.resolve();
+    const s2 = FakeSocket.last;
+    s2.open();
+    s2.serverSend({ v: 1, type: 'ready', user: me });
+    await p1;
+    reply(s2, lastSent(s2, 'open'), openResult());
+    await flush();
+    h.retry(inFlight.tempId);
+    h.retry(later.tempId);
+    expect(sentOf(s2, 'send').map((f) => f['tempId'])).toEqual(
+      expect.arrayContaining([inFlight.tempId, later.tempId]),
+    );
+  });
+
   it('holds sends made while reconnecting and resends them after catch-up', async () => {
     const { s, h } = await opened({ messages: [msg('m1')] });
     s.serverClose(1006);
