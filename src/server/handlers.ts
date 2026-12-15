@@ -50,6 +50,7 @@ const profileOf = (user: ChatUser): UserProfile => {
   return p;
 };
 
+/** @internal */
 export function createHandlers(deps: { now?: () => number } = {}): HandlerFactory {
   return (ctx: ServerContext) => {
     const { storage } = ctx;
