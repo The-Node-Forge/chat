@@ -20,6 +20,7 @@ export type RoomViewContext = {
 export type RoomViewInstance = {
   update(): void;
   setClassNames(classNames: ClassNames): void;
+  setPlaceholder(placeholder: string): void;
   // shows an error without reporting it through onError
   showError(e: ChatErrorDetail): void;
   destroy(): void;
@@ -33,7 +34,7 @@ const timeFormat = new Intl.DateTimeFormat(undefined, {
   minute: '2-digit',
 });
 
-type Node = { el: HTMLElement; sig: string };
+type MessageNode = { el: HTMLElement; sig: string };
 
 const isPending = (m: Message | PendingMessage): m is PendingMessage =>
   'tempId' in m && 'status' in m;
@@ -121,8 +122,11 @@ export function renderRoom(
   const input = el('textarea', 'input');
   input.rows = 1;
   input.maxLength = MAX_TEXT_LENGTH;
-  input.placeholder = ctx.placeholder;
-  input.setAttribute('aria-label', ctx.placeholder);
+  function setPlaceholder(text: string): void {
+    input.placeholder = text;
+    input.setAttribute('aria-label', text);
+  }
+  setPlaceholder(ctx.placeholder);
   const sendButton = el('button', 'sendButton');
   sendButton.type = 'submit';
   sendButton.textContent = 'Send';
@@ -130,7 +134,8 @@ export function renderRoom(
 
   root.append(header, list, typing, error, form);
 
-  const nodes = new Map<string, Node>();
+  let destroyed = false;
+  const nodes = new Map<string, MessageNode>();
   let firstKey: string | undefined;
   let lastKey: string | undefined;
   let rendered = false;
@@ -142,6 +147,8 @@ export function renderRoom(
   }
 
   function reportError(e: unknown): void {
+    // late async failures after destroy belong to a room already left
+    if (destroyed) return;
     const detail = toErrorDetail(e);
     showError(detail);
     ctx.onError?.(detail);
@@ -236,7 +243,13 @@ export function renderRoom(
         const retry = doc.createElement('button');
         retry.type = 'button';
         retry.textContent = 'Retry';
-        retry.addEventListener('click', () => handle.retry(m.tempId));
+        retry.addEventListener('click', () => {
+          try {
+            handle.retry(m.tempId);
+          } catch (e) {
+            reportError(e);
+          }
+        });
         status.append('Not sent · ', retry);
       } else {
         status.textContent = 'Sending…';
@@ -372,7 +385,10 @@ export function renderRoom(
     submit();
   });
   input.addEventListener('keydown', (ev) => {
-    if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing) return;
+    // keyCode 229: an ime is composing in browsers without isComposing
+    if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing || ev.keyCode === 229) {
+      return;
+    }
     ev.preventDefault();
     submit();
   });
@@ -403,8 +419,10 @@ export function renderRoom(
       ctx.classNames = classNames;
       update();
     },
+    setPlaceholder,
     showError,
     destroy() {
+      destroyed = true;
       offChange();
       offError();
       root.remove();

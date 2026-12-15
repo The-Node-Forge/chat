@@ -44,7 +44,9 @@ function createElementClass(): CustomElementConstructor {
     set token(value: string | undefined) {
       if (value === this.tokenValue) return;
       this.tokenValue = value;
-      if (this.isConnected && !this.clientValue) this.restart();
+      // a running client reads the latest token on its next (re)connect
+      const waiting = !this.active || this.active.status === 'closed';
+      if (this.isConnected && !this.clientValue && waiting) this.restart();
     }
 
     get client(): ChatClient | undefined {
@@ -66,6 +68,13 @@ function createElementClass(): CustomElementConstructor {
     }
 
     connectedCallback(): void {
+      // properties set before the element was defined shadow the accessors
+      for (const key of ['token', 'client', 'classNames'] as const) {
+        if (!Object.prototype.hasOwnProperty.call(this, key)) continue;
+        const value: unknown = this[key];
+        delete (this as Record<string, unknown>)[key];
+        (this as Record<string, unknown>)[key] = value;
+      }
       this.setAttribute('data-node-chat', '');
       ensureStyles(this.ownerDocument);
       this.restart();
@@ -84,7 +93,7 @@ function createElementClass(): CustomElementConstructor {
       if (name === 'room') {
         if (this.ready) void this.openCurrentRoom(false);
       } else if (name === 'placeholder') {
-        if (this.handle && this.view) this.renderView(this.handle);
+        this.view?.setPlaceholder(value ?? DEFAULT_PLACEHOLDER);
       } else {
         this.restart();
       }
@@ -149,6 +158,8 @@ function createElementClass(): CustomElementConstructor {
           );
           return;
         }
+        // wait for a token instead of failing auth with an empty one
+        if (!this.tokenValue) return;
         client = createChatClient({ url, token: () => this.tokenValue ?? '' });
         this.owned = true;
       }
@@ -199,9 +210,8 @@ function createElementClass(): CustomElementConstructor {
         return;
       }
       if (seq !== this.roomSeq) {
-        // a newer open of the same room on the same client shares this handle
-        if (this.active !== client || this.getAttribute('room') !== roomId)
-          h.close();
+        // each open holds its own reference, so a stale one is always released
+        h.close();
         return;
       }
       this.handle = h;
@@ -233,7 +243,6 @@ function createElementClass(): CustomElementConstructor {
       this.owned = false;
       this.ready = false;
       this.lastError = null;
-      this.replaceChildren();
     }
   };
 }

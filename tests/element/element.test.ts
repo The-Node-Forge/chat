@@ -177,8 +177,14 @@ describe('<node-chat>', () => {
     const input = q(el, 'input') as HTMLTextAreaElement;
     expect(input.placeholder).toBe('Ask us');
     expect(input.getAttribute('aria-label')).toBe('Ask us');
+    input.value = 'draft';
     el.setAttribute('placeholder', 'Say hi');
-    expect((q(el, 'input') as HTMLTextAreaElement).placeholder).toBe('Say hi');
+    expect(q(el, 'input')).toBe(input);
+    expect(input.placeholder).toBe('Say hi');
+    expect(input.getAttribute('aria-label')).toBe('Say hi');
+    expect(input.value).toBe('draft');
+    el.removeAttribute('placeholder');
+    expect(input.placeholder).toBe('Write a message…');
   });
 
   it('re-applies classNames set after render', async () => {
@@ -495,20 +501,118 @@ describe('<node-chat>', () => {
     expect(FakeSocket.instances).toHaveLength(0);
   });
 
-  it('reconnects with a new token', async () => {
-    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'one' });
+  it('waits for a token before connecting', async () => {
+    const { el, events } = create({ url: 'ws://chat', room: 'r1' });
+    await flush();
+    expect(FakeSocket.instances).toHaveLength(0);
+    expect(events['chat-error']).toHaveLength(0);
+    el.token = 'late';
+    expect(el.token).toBe('late');
+    await flush();
+    FakeSocket.last.open();
+    expect(FakeSocket.last.sent[0]).toMatchObject({ type: 'auth', token: 'late' });
+  });
+
+  it('uses a new token on the next reconnect without restarting', async () => {
+    jest.useFakeTimers();
+    try {
+      const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'one' });
+      const s = await ready();
+      replyOpen(s, 'r1');
+      await flush();
+      el.token = 'two';
+      await flush();
+      expect(FakeSocket.instances).toHaveLength(1);
+      expect(s.closedByClient).toBe(false);
+      expect(q(el, 'form')).toBeTruthy();
+      s.serverClose(1006);
+      jest.advanceTimersByTime(1000);
+      await flush();
+      const s2 = FakeSocket.last;
+      expect(s2).not.toBe(s);
+      s2.open();
+      expect(s2.sent[0]).toMatchObject({ type: 'auth', token: 'two' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('retries with a new token after an unauthorized close', async () => {
+    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'bad' });
+    await flush();
+    FakeSocket.last.open();
+    FakeSocket.last.serverClose(4001);
+    await flush();
+    expect(q(el, 'error')?.textContent).toBe('unauthorized');
+    el.token = 'good';
+    await flush();
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(q(el, 'error')).toBeNull();
+    FakeSocket.last.open();
+    expect(FakeSocket.last.sent[0]).toMatchObject({ type: 'auth', token: 'good' });
+  });
+
+  it('keeps developer children', async () => {
+    const el = document.createElement('node-chat') as NodeChatElement;
+    el.setAttribute('url', 'ws://chat');
+    el.setAttribute('room', 'r1');
+    el.token = 'tok';
+    const mine = document.createElement('p');
+    el.appendChild(mine);
+    document.body.appendChild(el);
     const s = await ready();
-    el.token = 'one';
+    replyOpen(s, 'r1');
     await flush();
+    expect(q(el, 'root')).toBeTruthy();
+    el.remove();
+    expect(Array.from(el.children)).toEqual([mine]);
+  });
+
+  it('keeps a second element on the same client and room live', async () => {
+    const client = createChatClient({
+      url: 'ws://shared',
+      token: 't',
+      WebSocket: asWebSocket,
+    });
+    const a = create({ room: 'r1' }, { client });
+    const b = create({ room: 'r1' }, { client });
+    const s = await ready();
     expect(FakeSocket.instances).toHaveLength(1);
-    el.token = 'two';
-    expect(el.token).toBe('two');
+    replyOpen(s, 'r1');
     await flush();
-    expect(s.closedByClient).toBe(true);
-    const s2 = FakeSocket.last;
-    expect(s2).not.toBe(s);
-    s2.open();
-    expect(s2.sent[0]).toMatchObject({ type: 'auth', token: 'two' });
+    a.el.remove();
+    expect(closedRooms(s)).toEqual([]);
+    s.serverSend({ v: 1, type: 'message', message: msg('m7') });
+    await flush();
+    expect(b.el.querySelector('[data-message-id="m7"]')).toBeTruthy();
+    expect(b.events['chat-message']).toHaveLength(1);
+    b.el.remove();
+    expect(closedRooms(s)).toEqual(['r1']);
+    client.close();
+  });
+
+  it('applies properties set before the element was defined', async () => {
+    const client = createChatClient({
+      url: 'ws://early',
+      token: 't',
+      WebSocket: asWebSocket,
+    });
+    const el = document.createElement('early-chat') as NodeChatElement;
+    el.setAttribute('room', 'r1');
+    el.client = client;
+    el.classNames = { root: 'early-root' };
+    el.token = 'unused';
+    document.body.appendChild(el);
+    defineChatElement('early-chat');
+    expect(Object.prototype.hasOwnProperty.call(el, 'client')).toBe(false);
+    expect(el.client).toBe(client);
+    expect(el.token).toBe('unused');
+    const s = await ready();
+    expect(s.url).toBe('ws://early');
+    replyOpen(s, 'r1');
+    await flush();
+    expect(q(el, 'root')?.className).toBe('early-root');
+    client.close();
   });
 
   it('restarts when the url changes', async () => {

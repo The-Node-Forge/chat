@@ -133,6 +133,10 @@ const profiles: Record<string, UserProfile> = {
   u2: { id: 'u2', name: 'Alex', avatarUrl: 'https://cdn.example/a.png' },
   u3: { id: 'u3', name: 'Sam', avatarUrl: 'javascript:alert(1)' },
   u4: { id: 'u4', name: 'Kim', avatarUrl: 'not a url' },
+  u5: { id: 'u5', avatarUrl: 'data:image/svg+xml,<svg onload=alert(1)>' },
+  u6: { id: 'u6', avatarUrl: '//evil.example/a.png' },
+  u7: { id: 'u7', avatarUrl: '  javascript:alert(1)' },
+  u8: { id: 'u8', avatarUrl: 'http://cdn.example/b.png' },
 };
 
 function mount(
@@ -234,6 +238,16 @@ describe('renderRoom', () => {
     expect(q('error').hidden).toBe(true);
   });
 
+  it('renders an html room title as text', () => {
+    const evil = '<img src=x onerror="window.pwned=1">';
+    const { container, q } = mount(
+      fakeHandle({ room: { ...baseRoom, meta: { title: evil } } }),
+    );
+    expect(q('title').textContent).toBe(evil);
+    expect(container.querySelector('img')).toBeNull();
+    expect((window as unknown as { pwned?: unknown }).pwned).toBeUndefined();
+  });
+
   it('omits the back button without onBack', () => {
     const { q } = mount(fakeHandle());
     expect(q('back')).toBeNull();
@@ -288,11 +302,17 @@ describe('renderRoom', () => {
 
   it('sets avatar src only for http(s) urls', () => {
     const { container } = mount(
-      fakeHandle({ messages: [msg('m1', 'u2'), msg('m2', 'u3'), msg('m3', 'u4')] }),
+      fakeHandle({
+        messages: ['u2', 'u3', 'u4', 'u5', 'u6', 'u7', 'u8'].map((u, i) =>
+          msg(`m${i}`, u),
+        ),
+      }),
     );
-    const imgs = container.querySelectorAll('img');
-    expect(imgs).toHaveLength(1);
-    expect(imgs[0]!.getAttribute('src')).toBe('https://cdn.example/a.png');
+    const imgs = Array.from(container.querySelectorAll('img'));
+    expect(imgs.map((i) => i.getAttribute('src'))).toEqual([
+      'https://cdn.example/a.png',
+      'http://cdn.example/b.png',
+    ]);
     expect(imgs[0]!.getAttribute('alt')).toBe('');
   });
 
@@ -408,6 +428,17 @@ describe('renderRoom', () => {
       expect(ev.defaultPrevented).toBe(true);
       expect(h.sendMock).toHaveBeenCalledWith('hello');
       expect(input.value).toBe('');
+    });
+
+    it('does not send while an ime is composing', () => {
+      const h = fakeHandle();
+      const { q } = mount(h);
+      const input = q<HTMLTextAreaElement>('input');
+      input.value = 'にほん';
+      expect(key(input, { isComposing: true }).defaultPrevented).toBe(false);
+      expect(key(input, { keyCode: 229 }).defaultPrevented).toBe(false);
+      expect(h.sendMock).not.toHaveBeenCalled();
+      expect(input.value).toBe('にほん');
     });
 
     it('keeps Shift+Enter as a newline', () => {
@@ -691,6 +722,50 @@ describe('renderRoom', () => {
     expect(bubble.classList.contains('b')).toBe(true);
     expect(container.querySelector('[data-part~="root"]')!.className).toBe('');
     expect(container.querySelector('[data-part~="list"]')!.className).toBe('l');
+  });
+
+  it('shows a retry error', () => {
+    const h = fakeHandle({ messages: [pendingMsg('t1', 'failed')] });
+    h.retryMock.mockImplementation(() => {
+      throw new ChatRequestError('invalid', 'room is closed');
+    });
+    const onError = jest.fn();
+    const { q } = mount(h, { onError });
+    q('status').querySelector('button')!.click();
+    expect(q('error').textContent).toBe('room is closed');
+    expect(onError).toHaveBeenCalledWith({
+      code: 'invalid',
+      message: 'room is closed',
+    });
+  });
+
+  it('updates the placeholder in place', () => {
+    const { q, view } = mount(fakeHandle());
+    const input = q<HTMLTextAreaElement>('input');
+    input.value = 'draft';
+    view.setPlaceholder('Ask away');
+    expect(q('input')).toBe(input);
+    expect(input.placeholder).toBe('Ask away');
+    expect(input.getAttribute('aria-label')).toBe('Ask away');
+    expect(input.value).toBe('draft');
+  });
+
+  it('drops errors that arrive after destroy', async () => {
+    const h = fakeHandle({ messages: [msg('m5')], hasMore: true });
+    let fail!: (e: unknown) => void;
+    h.loadOlderMock.mockImplementation(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    const onError = jest.fn();
+    const { q, view } = mount(h, { onError });
+    q<HTMLButtonElement>('loadMore').click();
+    view.destroy();
+    fail(new ChatRequestError('timeout', 'request timed out'));
+    await flush();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('destroy removes the view and its listeners', () => {
