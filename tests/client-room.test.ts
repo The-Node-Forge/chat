@@ -303,23 +303,6 @@ describe('send', () => {
     expect(sentOf(s, 'send')).toHaveLength(1);
   });
 
-  it('confirms a late result after the send was marked failed', async () => {
-    const { s, h } = await opened();
-    const s2 = await reconnect(s);
-    // held while syncing, so its request starts after the send timer
-    h.send('hi');
-    jest.advanceTimersByTime(3000);
-    reply(s2, lastSent(s2, 'open'), openResult());
-    await flush();
-    const frame = lastSent(s2, 'send');
-    jest.advanceTimersByTime(2000);
-    await flush();
-    expect(h.messages[0]).toMatchObject({ status: 'failed' });
-    reply(s2, frame, { type: 'send.result', message: msg('m1', 'u1') });
-    await flush();
-    expect(h.messages).toEqual([msg('m1', 'u1')]);
-  });
-
   it.each(['rate_limited', 'forbidden', 'too_long', 'not_found'])(
     'marks the send failed on %s',
     async (code) => {
@@ -343,25 +326,73 @@ describe('send', () => {
     expect(h.messages[0]).toMatchObject({ status: 'failed' });
   });
 
-  it('ignores the outcome of an older attempt after a retry', async () => {
+  it('keeps held sends sending without a timer while disconnected', async () => {
     const { s, h } = await opened();
-    const s2 = await reconnect(s);
-    const p = h.send('hi');
-    jest.advanceTimersByTime(3000);
-    reply(s2, lastSent(s2, 'open'), openResult());
-    await flush();
-    const first = lastSent(s2, 'send');
-    jest.advanceTimersByTime(2000);
-    await flush();
-    h.retry(p.tempId);
-    const frames = sentOf(s2, 'send');
-    expect(frames).toHaveLength(2);
-    reply(s2, first, { type: 'error', code: 'internal', message: 'x' });
+    s.serverClose(1006);
+    h.send('hi');
+    jest.advanceTimersByTime(60000);
     await flush();
     expect(h.messages[0]).toMatchObject({ status: 'sending' });
-    reply(s2, frames[1]!, { type: 'send.result', message: msg('m1', 'u1') });
+  });
+
+  it('settles a send stored before a long drop into one confirmed message', async () => {
+    const { s, h } = await opened();
+    const p = h.send('hi');
+    const stored = { ...msg('m1', 'u1'), text: 'hi' };
+    s.serverClose(1006);
+    jest.advanceTimersByTime(20000);
     await flush();
-    expect(h.messages).toEqual([msg('m1', 'u1')]);
+    expect(h.messages[0]).toMatchObject({ status: 'sending' });
+    const s2 = FakeSocket.last;
+    s2.open();
+    s2.serverSend({ v: 1, type: 'ready', user: me });
+    reply(s2, lastSent(s2, 'open'), openResult({ messages: [stored] }));
+    await flush();
+    const frame = lastSent(s2, 'send');
+    expect(frame).toMatchObject({ tempId: p.tempId });
+    reply(s2, frame, { type: 'send.result', message: stored });
+    await flush();
+    expect(h.messages).toEqual([stored]);
+  });
+
+  it('resends a send that got no reply after the next reconnect', async () => {
+    const { s, h } = await opened({ messages: [msg('m1')] });
+    const p = h.send('hi');
+    jest.advanceTimersByTime(5000);
+    await flush();
+    expect(h.messages[1]).toMatchObject({ status: 'failed' });
+    const stored = { ...msg('m2', 'u1'), text: 'hi' };
+    const s2 = await reconnect(s);
+    reply(s2, lastSent(s2, 'open'), openResult({ messages: [msg('m1'), stored] }));
+    await flush();
+    reply(s2, lastSent(s2, 'catchup'), {
+      type: 'catchup.result',
+      messages: [stored],
+      profiles: [],
+    });
+    await flush();
+    const frame = lastSent(s2, 'send');
+    expect(frame).toMatchObject({ tempId: p.tempId });
+    expect(h.messages[2]).toMatchObject({ status: 'sending' });
+    reply(s2, frame, { type: 'send.result', message: stored });
+    await flush();
+    expect(h.messages).toEqual([msg('m1'), stored]);
+  });
+
+  it('does not resend a send the server rejected', async () => {
+    const { s, h } = await opened();
+    h.send('hi');
+    reply(s, lastSent(s, 'send'), {
+      type: 'error',
+      code: 'forbidden',
+      message: 'x',
+    });
+    await flush();
+    const s2 = await reconnect(s);
+    reply(s2, lastSent(s2, 'open'), openResult());
+    await flush();
+    expect(sentOf(s2, 'send')).toHaveLength(0);
+    expect(h.messages[0]).toMatchObject({ status: 'failed' });
   });
 
   it('holds sends made while reconnecting and resends them after catch-up', async () => {
@@ -506,6 +537,109 @@ describe('reconnect catch-up', () => {
     expect(h.messages[0]).toMatchObject({ status: 'failed' });
   });
 
+  it('resumes a failed catch-up from its cursor on the next reconnect', async () => {
+    const { s, h } = await opened({ messages: [msg('m1')] });
+    const errors: ChatRequestError[] = [];
+    h.on('error', (e) => errors.push(e));
+    const s2 = await reconnect(s);
+    reply(s2, lastSent(s2, 'open'), openResult({ messages: [msg('m5')] }));
+    await flush();
+    reply(s2, lastSent(s2, 'catchup'), {
+      type: 'error',
+      code: 'internal',
+      message: 'x',
+    });
+    await flush();
+    expect(errors.map((e) => e.code)).toEqual(['internal']);
+    expect(ids(h)).toEqual(['m1', 'm5']);
+
+    const s3 = await reconnect(s2);
+    reply(
+      s3,
+      lastSent(s3, 'open'),
+      openResult({ messages: [msg('m5'), msg('m6')] }),
+    );
+    await flush();
+    const catchup = lastSent(s3, 'catchup');
+    expect(catchup).toMatchObject({ after: 'm1' });
+    reply(s3, catchup, {
+      type: 'catchup.result',
+      messages: [msg('m2'), msg('m3'), msg('m4'), msg('m5'), msg('m6')],
+      profiles: [],
+    });
+    await flush();
+    expect(ids(h)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6']);
+
+    const s4 = await reconnect(s3);
+    reply(s4, lastSent(s4, 'open'), openResult({ messages: [msg('m6')] }));
+    await flush();
+    expect(lastSent(s4, 'catchup')).toMatchObject({ after: 'm6' });
+  });
+
+  it('emits error when the re-open fails or the catch-up reply is malformed', async () => {
+    const { s, h } = await opened({ messages: [msg('m1')] });
+    const errors: ChatRequestError[] = [];
+    h.on('error', (e) => errors.push(e));
+    const s2 = await reconnect(s);
+    reply(s2, lastSent(s2, 'open'), {
+      type: 'error',
+      code: 'forbidden',
+      message: 'x',
+    });
+    await flush();
+    const s3 = await reconnect(s2);
+    reply(s3, lastSent(s3, 'open'), openResult());
+    await flush();
+    reply(s3, lastSent(s3, 'catchup'), { type: 'catchup.result', messages: 'x' });
+    await flush();
+    expect(errors.map((e) => e.code)).toEqual(['forbidden', 'internal']);
+  });
+
+  it('does not emit error when a drop interrupts the sync', async () => {
+    const { s, h } = await opened({ messages: [msg('m1')] });
+    const errors: ChatRequestError[] = [];
+    h.on('error', (e) => errors.push(e));
+    const s2 = await reconnect(s);
+    s2.serverClose(1006);
+    await flush();
+    expect(errors).toEqual([]);
+  });
+
+  it('pages on the raw page length, skipping invalid entries', async () => {
+    const { s, h } = await opened({ messages: [msg('a000')] });
+    const s2 = await reconnect(s);
+    reply(s2, lastSent(s2, 'open'), openResult());
+    await flush();
+    const page = Array.from({ length: 49 }, (_, i) =>
+      msg(`a${String(i + 1).padStart(3, '0')}`),
+    );
+    reply(s2, lastSent(s2, 'catchup'), {
+      type: 'catchup.result',
+      messages: [...page, { bad: true }],
+      profiles: [],
+    });
+    await flush();
+    expect(sentOf(s2, 'catchup')).toHaveLength(2);
+    expect(lastSent(s2, 'catchup')).toMatchObject({ after: 'a049' });
+    expect(h.messages).toHaveLength(50);
+  });
+
+  it('fails a full catch-up page with no valid messages', async () => {
+    const { s, h } = await opened({ messages: [msg('a000')] });
+    const errors: ChatRequestError[] = [];
+    h.on('error', (e) => errors.push(e));
+    const s2 = await reconnect(s);
+    reply(s2, lastSent(s2, 'open'), openResult());
+    await flush();
+    reply(s2, lastSent(s2, 'catchup'), {
+      type: 'catchup.result',
+      messages: Array.from({ length: 50 }, () => ({ bad: true })),
+      profiles: [],
+    });
+    await flush();
+    expect(errors.map((e) => e.code)).toEqual(['internal']);
+  });
+
   it('abandons a catch-up interrupted by another drop', async () => {
     const { s, h } = await opened({ messages: [msg('m1')] });
     const s2 = await reconnect(s);
@@ -610,6 +744,20 @@ describe('typing', () => {
     expect(h.typingUserIds).toEqual(['u2', 'u3']);
     jest.advanceTimersByTime(1);
     expect(h.typingUserIds).toEqual([]);
+  });
+
+  it('returns a stable typing snapshot until it changes', async () => {
+    const { s, h } = await opened();
+    s.serverSend({ v: 1, type: 'typing', roomId: 'r', userId: 'u2' });
+    const first = h.typingUserIds;
+    expect(h.typingUserIds).toBe(first);
+    s.serverSend({ v: 1, type: 'typing', roomId: 'r', userId: 'u2' });
+    expect(h.typingUserIds).toBe(first);
+    s.serverSend({ v: 1, type: 'message', message: msg('m1', 'u3') });
+    expect(h.typingUserIds).toBe(first);
+    s.serverSend({ v: 1, type: 'typing', roomId: 'r', userId: 'u3' });
+    expect(h.typingUserIds).not.toBe(first);
+    expect(h.typingUserIds).toEqual(['u2', 'u3']);
   });
 
   it('clears a typing user when their message arrives', async () => {

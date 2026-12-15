@@ -28,6 +28,8 @@ export type RoomHandle = {
   unread(): number;
   close(): void;
   on(event: 'change', fn: () => void): () => void;
+  // a failed re-open or catch-up after a reconnect
+  on(event: 'error', fn: (e: ChatRequestError) => void): () => void;
 };
 
 export type RoomClient = Pick<
@@ -35,11 +37,7 @@ export type RoomClient = Pick<
   'status' | 'user' | 'request' | 'send' | 'onFrame' | 'on'
 >;
 
-export type RoomOptions = {
-  // overall time a send may stay unconfirmed before it is marked failed
-  sendTimeoutMs: number;
-  onClose: () => void;
-};
+export type RoomOptions = { onClose: () => void };
 
 const PAGE = 50;
 const TYPING_THROTTLE_MS = 3000;
@@ -55,9 +53,9 @@ type OpenState = {
 
 type Pending = {
   msg: PendingMessage;
-  attempt: number;
   inFlight: boolean;
-  timer: ReturnType<typeof setTimeout> | null;
+  // the last attempt ended without a reply, so the server may have stored it
+  lostInFlight: boolean;
 };
 
 const byId = (a: { id: string }, b: { id: string }) =>
@@ -149,19 +147,22 @@ function createRoomHandle(
   init: OpenState,
   opts: RoomOptions,
 ): RoomHandle {
-  const emitter = new Emitter<{ change: undefined }>();
+  const emitter = new Emitter<{ change: undefined; error: ChatRequestError }>();
   let me: ChatUser | null = client.user;
   let confirmed: Message[] = [];
   let reads: ReadState[] = [];
   let { room, hasMore } = init;
   let pending: Pending[] = [];
   let view: ReadonlyArray<Message | PendingMessage> = [];
+  let typingView: ReadonlyArray<string> = [];
   const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let lastTypingAt = -Infinity;
   let loading: Promise<void> | null = null;
   let marking: string | null = null;
   let syncGen = 0;
   let syncing = false;
+  // where catch-up resumes; set until a catch-up loop completes
+  let catchupFrom: string | undefined;
   let closed = false;
 
   function rebuild(): void {
@@ -209,45 +210,40 @@ function createRoomHandle(
     if (!t) return false;
     clearTimeout(t);
     typingTimers.delete(userId);
+    typingView = [...typingTimers.keys()];
     return true;
   }
 
   function onTyping(userId: string): void {
-    const isNew = !stopTyping(userId);
+    const prior = typingTimers.get(userId);
+    if (prior) clearTimeout(prior);
     typingTimers.set(
       userId,
       setTimeout(() => {
         typingTimers.delete(userId);
+        typingView = [...typingTimers.keys()];
         changed();
       }, TYPING_TTL_MS),
     );
-    if (isNew) changed();
-  }
-
-  function settle(p: Pending): void {
-    if (p.timer) clearTimeout(p.timer);
-    p.timer = null;
-    pending = pending.filter((x) => x !== p);
+    if (!prior) {
+      typingView = [...typingTimers.keys()];
+      changed();
+    }
   }
 
   function setStatus(p: Pending, status: PendingMessage['status']): void {
     p.msg = { ...p.msg, status };
   }
 
-  function startTimer(p: Pending): void {
-    if (p.timer) clearTimeout(p.timer);
-    p.timer = setTimeout(() => {
-      p.timer = null;
-      setStatus(p, 'failed');
-      changed();
-    }, opts.sendTimeoutMs);
-  }
-
+  // the request's own timeout bounds each attempt; held sends have no timer
   function dispatch(p: Pending): void {
     if (closed || syncing || p.inFlight || client.status !== 'open') return;
-    p.attempt += 1;
-    const { attempt } = p;
     p.inFlight = true;
+    p.lostInFlight = false;
+    if (p.msg.status !== 'sending') {
+      setStatus(p, 'sending');
+      changed();
+    }
     const { text, tempId: id } = p.msg;
     client
       .request({ type: 'send', roomId, text, tempId: id })
@@ -256,17 +252,18 @@ function createRoomHandle(
           res.type === 'send.result' ? toMessage(field(res, 'message')) : null;
         if (!m || m.roomId !== roomId) throw badReply();
         if (closed) return;
-        settle(p);
+        pending = pending.filter((x) => x !== p);
         add([m]);
         changed();
       })
       .catch((e: unknown) => {
-        if (closed || p.attempt !== attempt || !pending.includes(p)) return;
+        if (closed) return;
         p.inFlight = false;
-        // dropped or not connected: resent after the next reconnect
-        if (e instanceof ChatRequestError && e.code === 'timeout') return;
-        if (p.timer) clearTimeout(p.timer);
-        p.timer = null;
+        if (e instanceof ChatRequestError && e.code === 'timeout') {
+          p.lostInFlight = true;
+          // dropped: stays sending and goes out again after the reconnect
+          if (client.status !== 'open') return;
+        }
         setStatus(p, 'failed');
         changed();
       });
@@ -274,20 +271,29 @@ function createRoomHandle(
 
   function flushPending(): void {
     for (const p of pending) {
-      if (p.msg.status === 'sending') dispatch(p);
+      if (p.msg.status === 'sending' || p.lostInFlight) dispatch(p);
     }
   }
 
-  async function catchUp(gen: number, after: string): Promise<void> {
-    for (;;) {
-      const res = await client.request({ type: 'catchup', roomId, after });
+  async function catchUp(gen: number): Promise<void> {
+    while (catchupFrom !== undefined) {
+      const res = await client.request({
+        type: 'catchup',
+        roomId,
+        after: catchupFrom,
+      });
       if (gen !== syncGen || closed) return;
-      if (res.type !== 'catchup.result') throw badReply();
-      const page = listOf(field(res, 'messages'), toMessage);
+      const raw = res.type === 'catchup.result' ? field(res, 'messages') : null;
+      if (!Array.isArray(raw)) throw badReply();
+      const page = listOf(raw, toMessage).filter((m) => m.roomId === roomId);
       if (add(page)) changed();
+      if (raw.length < PAGE) {
+        catchupFrom = undefined;
+        return;
+      }
       const last = page[page.length - 1];
-      if (page.length < PAGE || !last) return;
-      after = last.id;
+      if (!last) throw badReply();
+      catchupFrom = last.id;
     }
   }
 
@@ -296,18 +302,25 @@ function createRoomHandle(
     const gen = syncGen;
     syncing = true;
     me = client.user ?? me;
+    // a previous catch-up that did not finish resumes from its cursor
+    catchupFrom ??= confirmed[confirmed.length - 1]?.id;
     try {
-      const prevNewest = confirmed[confirmed.length - 1]?.id;
       const state = await requestOpen(client, roomId);
       if (gen !== syncGen || closed) return;
       ({ room } = state);
       for (const r of state.reads) setRead(r);
+      if (confirmed.length === 0) ({ hasMore } = state);
       add(state.messages);
-      if (prevNewest === undefined) ({ hasMore } = state);
       changed();
-      if (prevNewest !== undefined) await catchUp(gen, prevNewest);
-    } catch {
-      // held sends still go out below; another drop restarts the sync
+      await catchUp(gen);
+    } catch (e) {
+      if (gen !== syncGen || closed) return;
+      emitter.emit(
+        'error',
+        e instanceof ChatRequestError
+          ? e
+          : new ChatRequestError('internal', 'sync failed'),
+      );
     }
     if (gen !== syncGen || closed) return;
     syncing = false;
@@ -358,12 +371,10 @@ function createRoomHandle(
         tempId: id,
         status: 'sending',
       },
-      attempt: 0,
       inFlight: false,
-      timer: null,
+      lostInFlight: false,
     };
     pending = [...pending, p];
-    startTimer(p);
     changed();
     dispatch(p);
     return p.msg;
@@ -373,9 +384,6 @@ function createRoomHandle(
     const p = pending.find((x) => x.msg.tempId === id);
     if (closed || !p || p.msg.status !== 'failed') return;
     setStatus(p, 'sending');
-    // an older attempt may still be in flight; its outcome is ignored
-    p.inFlight = false;
-    startTimer(p);
     changed();
     dispatch(p);
   }
@@ -448,7 +456,6 @@ function createRoomHandle(
     offFrame();
     offStatus();
     for (const t of typingTimers.values()) clearTimeout(t);
-    for (const p of pending) if (p.timer) clearTimeout(p.timer);
     opts.onClose();
   }
 
@@ -466,7 +473,7 @@ function createRoomHandle(
       return hasMore;
     },
     get typingUserIds() {
-      return [...typingTimers.keys()];
+      return typingView;
     },
     loadOlder,
     send,
@@ -475,6 +482,7 @@ function createRoomHandle(
     markRead,
     unread,
     close,
-    on: (_event, fn) => emitter.on('change', fn),
+    on: ((event: 'change' | 'error', fn: (v: never) => void) =>
+      emitter.on(event, fn as never)) as RoomHandle['on'],
   };
 }

@@ -483,7 +483,6 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
     if (inflight) return inflight;
     // a handle closes once, so its close always removes itself
     const p = openRoomHandle(api, roomId, {
-      sendTimeoutMs: requestTimeoutMs,
       onClose: () => handles.delete(roomId),
     })
       .then((made) => {
