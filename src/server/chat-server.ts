@@ -138,11 +138,20 @@ export function toRoomView(
 
 const isStr = (x: unknown): x is string => typeof x === 'string';
 
+// system messages and team read state use these, so no user may have them
+const isReservedId = (id: string): boolean =>
+  id === SYSTEM_USER_ID || id.startsWith('team:');
+
 // keep only id/name/avatarUrl/teams with the right types
 function sanitizeUser(raw: unknown): ChatUser | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const o = raw as Record<string, unknown>;
-  if (!isStr(o['id']) || o['id'].length === 0 || o['id'].length > MAX_ID_LENGTH) {
+  if (
+    !isStr(o['id']) ||
+    o['id'].length === 0 ||
+    o['id'].length > MAX_ID_LENGTH ||
+    isReservedId(o['id'])
+  ) {
     return null;
   }
   const user: ChatUser = { id: o['id'] };
@@ -440,6 +449,12 @@ export function createServerCore(
       throw new ChatError('invalid', 'invalid user id');
     }
   };
+  const checkMemberId = (userId: unknown): void => {
+    checkUserId(userId);
+    if (isReservedId(userId as string)) {
+      throw new ChatError('invalid', 'reserved user id');
+    }
+  };
 
   const server: ChatServer = {
     async createRoom(input) {
@@ -456,6 +471,7 @@ export function createServerCore(
         throw new ChatError('invalid', 'invalid team');
       }
       const members = [...new Set(input.members ?? [])];
+      members.forEach(checkMemberId);
       if (
         input.kind === 'private' &&
         members.length === 0 &&
@@ -486,7 +502,7 @@ export function createServerCore(
     },
     getRoom: (id) => storage.getRoom(id),
     async addMember(roomId, userId) {
-      checkUserId(userId);
+      checkMemberId(userId);
       await withRoomLock(roomId, async () => {
         const room = await requireMemberRoom(roomId);
         if (room.members.includes(userId)) return;

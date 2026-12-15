@@ -150,10 +150,12 @@ messages plus recent history. By default any signed-in user may enter; use
 3. The first frame on the socket is `auth`. The server calls your `authenticate`
    function. Returning `null` (or throwing) closes the connection.
 
-`authenticate` returns `{ id, name?, avatarUrl?, teams? }`. The package keeps a
-display snapshot (`id`, `name`, `avatarUrl`) of each user who connects, never
-credentials. If someone has never connected (for example the other side of a
-marketplace room you created from the server), supply `resolveUsers(ids)`.
+`authenticate` returns `{ id, name?, avatarUrl?, teams? }`. The ids `system` and
+anything starting with `team:` are reserved: a user with one is refused (4001) and
+`createRoom` / `addMember` reject them. The package keeps a display snapshot (`id`,
+`name`, `avatarUrl`) of each user who connects, never credentials. If someone has
+never connected (for example the other side of a marketplace room you created from
+the server), supply `resolveUsers(ids)`.
 
 By default only members can access a private room, and anyone signed in can enter an
 open room. To change that, pass `authorize`:

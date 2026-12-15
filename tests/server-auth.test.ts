@@ -75,14 +75,19 @@ describe('handshake', () => {
     expect(f).toEqual({ v: 1, type: 'ready', user: { id: 'z', avatarUrl: 'u' } });
   });
 
-  test.each([[null], ['str'], [{ id: '' }], [{ id: 5 }], [{ id: 'x'.repeat(201) }]])(
-    'invalid authenticate result %p closes 4001',
-    async (result) => {
-      await start({ authenticate: () => result as never });
-      const ws = await conn('t');
-      expect(await ws.closed).toBe(4001);
-    },
-  );
+  test.each([
+    [null],
+    ['str'],
+    [{ id: '' }],
+    [{ id: 5 }],
+    [{ id: 'x'.repeat(201) }],
+    [{ id: 'system' }],
+    [{ id: 'team:support' }],
+  ])('invalid authenticate result %p closes 4001', async (result) => {
+    await start({ authenticate: () => result as never });
+    const ws = await conn('t');
+    expect(await ws.closed).toBe(4001);
+  });
 
   test('null user closes 4001', async () => {
     await start();
@@ -500,6 +505,11 @@ describe('room api', () => {
         code: 'invalid',
       },
     );
+    for (const id of ['system', 'team:support', '', 5]) {
+      await expect(
+        server!.createRoom({ kind: 'private', members: ['a', id as string] }),
+      ).rejects.toMatchObject({ code: 'invalid' });
+    }
     const meta = await server!.createRoom({ kind: 'open', meta: { k: 1 } });
     expect(meta.room.meta).toEqual({ k: 1 });
   });
@@ -535,6 +545,12 @@ describe('room api', () => {
     await expect(server!.removeMember(open.room.id, 'a')).rejects.toMatchObject({
       code: 'invalid',
     });
+    for (const id of ['system', 'team:support']) {
+      await expect(server!.addMember(room.id, id)).rejects.toMatchObject({
+        code: 'invalid',
+      });
+    }
+    expect((await server!.getRoom(room.id))!.members).toEqual(['b']);
     await expect(server!.addMember('nope', 'a')).rejects.toMatchObject({
       code: 'not_found',
     });
