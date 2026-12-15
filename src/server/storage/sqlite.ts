@@ -69,6 +69,8 @@ export function sqliteStorage(opts: { file?: string } = {}): ChatStorage {
   if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL');
   db.exec(SCHEMA);
 
+  let closed = false;
+
   const tx = <T>(fn: () => T): T => {
     db.exec('BEGIN');
     try {
@@ -76,7 +78,11 @@ export function sqliteStorage(opts: { file?: string } = {}): ChatStorage {
       db.exec('COMMIT');
       return out;
     } catch (e) {
-      db.exec('ROLLBACK');
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // keep the original error
+      }
       throw e;
     }
   };
@@ -233,6 +239,8 @@ export function sqliteStorage(opts: { file?: string } = {}): ChatStorage {
       });
     },
     async close() {
+      if (closed) return;
+      closed = true;
       db.close();
     },
   };

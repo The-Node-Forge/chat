@@ -5,20 +5,6 @@ import path from 'node:path';
 import { sqliteStorage, storageConformance } from '../src/server/index.js';
 import type { Room } from '../src/server/index.js';
 
-// node prints an experimental warning when sqlite first loads; keep test output clean
-beforeAll(() => {
-  const original = process.emitWarning;
-  process.emitWarning = ((w: unknown, ...rest: unknown[]) => {
-    if (String(w).includes('SQLite')) return;
-    return (original as (...a: unknown[]) => void).call(process, w, ...rest);
-  }) as typeof process.emitWarning;
-  try {
-    process.getBuiltinModule('node:sqlite');
-  } finally {
-    process.emitWarning = original;
-  }
-});
-
 const room = (over: Partial<Room>): Room => ({
   id: 'r',
   kind: 'private',
@@ -99,4 +85,10 @@ test('throws a clear error when node:sqlite is unavailable', () => {
   } finally {
     spy.mockRestore();
   }
+});
+
+test('close is idempotent', async () => {
+  const s = sqliteStorage();
+  await s.close?.();
+  await expect(s.close?.()).resolves.toBeUndefined();
 });

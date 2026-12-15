@@ -38,9 +38,9 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "test": "jest",
-    "test:watch": "jest --watch",
-    "test:coverage": "jest --coverage",
+    "test": "node --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js",
+    "test:watch": "node --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js --watch",
+    "test:coverage": "node --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js --coverage",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",
