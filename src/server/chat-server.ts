@@ -7,8 +7,8 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type { RawData } from 'ws';
 
 import {
-  MAX_FRAME_BYTES,
   MAX_ID_LENGTH,
+  MAX_SOCKET_BYTES,
   MAX_TEXT_LENGTH,
   parseClientFrame,
 } from '../shared/protocol.js';
@@ -175,7 +175,7 @@ export function createServerCore(
   );
   const newId = createIdGenerator();
   const connections = new Map<string, Set<Conn>>();
-  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_SOCKET_BYTES });
 
   const report = (err: unknown): void => {
     try {

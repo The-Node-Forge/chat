@@ -102,6 +102,29 @@ describe.each(['memory', 'sqlite'] as const)('e2e (%s storage)', (kind) => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('a max-length message of escaped characters sends without a reconnect', async () => {
+    await server.createRoom({ id: 'lobby', kind: 'open' });
+    const c = await client('buyer');
+    const statuses: string[] = [];
+    c.on('status', (s) => statuses.push(s));
+    const h = await c.openRoom('lobby');
+    const text = '\u0001'.repeat(4000);
+    h.send(text);
+    await waitFor(() => texts(h).length === 1);
+    expect(texts(h)).toEqual([text]);
+    // an oversized frame is answered with an error, the socket stays up
+    await expect(
+      c.request({
+        type: 'send',
+        roomId: 'lobby',
+        text: 'x'.repeat(40000),
+        tempId: 'z',
+      }),
+    ).rejects.toMatchObject({ code: 'too_long' });
+    expect(c.status).toBe('open');
+    expect(statuses).toEqual([]);
+  });
+
   it('marketplace conversation with read state', async () => {
     const { room } = await server.createRoom({
       kind: 'private',

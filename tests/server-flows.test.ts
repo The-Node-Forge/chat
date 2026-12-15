@@ -413,6 +413,16 @@ describe('send', () => {
     ).toBe('x'.repeat(4000));
   });
 
+  test('a max-length message of control characters is accepted', async () => {
+    await start();
+    const a = await user('a');
+    const text = '\u0001'.repeat(4000);
+    const sent = await sendText(a, 'lobby', text);
+    expect(sent.message.text).toBe(text);
+    const stored = await storage.getMessages('lobby', { limit: 1 });
+    expect(stored[0]!.text).toBe(text);
+  });
+
   test('maxTextLength option applies after trimming', async () => {
     await start({ maxTextLength: 5 });
     const a = await user('a');

@@ -10,7 +10,10 @@ import type {
 
 export const PROTOCOL_VERSION = 1;
 export const MAX_TEXT_LENGTH = 4000;
-export const MAX_FRAME_BYTES = 16384;
+// a 4,000 char message fits even when every char escapes to \uXXXX
+export const MAX_FRAME_BYTES = 32768;
+// above the frame limit so a too large frame gets an error reply, not a close
+export const MAX_SOCKET_BYTES = 65536;
 
 export const MAX_ID_LENGTH = 200;
 const MAX_TEMP_ID_LENGTH = 100;
@@ -94,10 +97,51 @@ function idField(o: Obj, key: string, max = MAX_ID_LENGTH): string | undefined {
   return typeof x === 'string' && x.length > 0 && x.length <= max ? x : undefined;
 }
 
+// utf-8 length without TextEncoder, which some test and browser globals lack
+function utf8Length(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length) {
+      const d = s.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d < 0xe000) {
+        n += 4;
+        i++;
+      } else n += 3;
+    } else n += 3;
+  }
+  return n;
+}
+
+// utf-8 is at most 3 bytes per utf-16 unit, so most frames skip the count
+const tooLarge = (raw: string): boolean =>
+  raw.length > MAX_FRAME_BYTES ||
+  (raw.length * 3 > MAX_FRAME_BYTES && utf8Length(raw) > MAX_FRAME_BYTES);
+
+// best effort, so the sender can match the error to its request
+function reqIdOf(raw: string): string | undefined {
+  if (raw.length > MAX_SOCKET_BYTES) return undefined;
+  try {
+    const o: unknown = JSON.parse(raw);
+    return isObj(o) ? idField(o, 'reqId') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // frames are rebuilt from validated fields only, never spread from the raw object
 export function parseClientFrame(raw: string): ParseResult {
-  if (raw.length > MAX_FRAME_BYTES)
-    return { ok: false, message: 'frame too large', code: 'too_long' };
+  if (tooLarge(raw)) {
+    const reqId = reqIdOf(raw);
+    const r: ParseResult = {
+      ok: false,
+      message: 'frame too large',
+      code: 'too_long',
+    };
+    return reqId === undefined ? r : { ...r, reqId };
+  }
   let o: unknown;
   try {
     o = JSON.parse(raw);

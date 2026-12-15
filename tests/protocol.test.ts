@@ -1,5 +1,6 @@
 import {
   MAX_FRAME_BYTES,
+  MAX_SOCKET_BYTES,
   MAX_TEXT_LENGTH,
   PROTOCOL_VERSION,
   parseClientFrame,
@@ -157,8 +158,64 @@ test('other failures carry no code', () => {
 });
 
 test('oversized raw frame reports too_long', () => {
-  const r = parseClientFrame('x'.repeat(20000));
+  const r = parseClientFrame('x'.repeat(MAX_FRAME_BYTES + 1));
   expect(r.ok === false && r.code).toBe('too_long');
+});
+
+test('frame size is measured in utf-8 bytes', () => {
+  // 12,000 chars but 36,000 bytes
+  const r = parseClientFrame(j({ v, type: 'auth', token: '€'.repeat(12000) }));
+  expect(r.ok === false && r.code).toBe('too_long');
+});
+
+test('surrogate pairs count 4 bytes, lone surrogates 3', () => {
+  // 2 units and 4 bytes per emoji: 8,200 of them are 32,800 bytes
+  const emoji = parseClientFrame(j({ v, type: 'auth', token: '😀'.repeat(8200) }));
+  expect(emoji.ok === false && emoji.code).toBe('too_long');
+  // 10,900 lone high surrogates are 32,700 bytes: under the limit
+  const lone = parseClientFrame(
+    `{"v":1,"type":"auth","token":"${'\ud800'.repeat(10900)}"}`,
+  );
+  expect(lone.ok === false && lone.code).toBeUndefined();
+  // a trailing high surrogate: 1 + 32,766 + 3 bytes
+  const tail = parseClientFrame(`"${'一'.repeat(10922)}\ud800`);
+  expect(tail.ok === false && tail.code).toBe('too_long');
+});
+
+test('two byte characters count 2 bytes', () => {
+  const r = parseClientFrame(j({ v, type: 'auth', token: 'é'.repeat(16400) }));
+  expect(r.ok === false && r.code).toBe('too_long');
+});
+
+test('a frame past the socket limit is not parsed for a reqId', () => {
+  const raw = j({ v, type: 'rooms', reqId: 'r', pad: 'x'.repeat(MAX_SOCKET_BYTES) });
+  const r = parseClientFrame(raw);
+  expect(r.ok === false && r.code).toBe('too_long');
+  expect(r.ok === false && r.reqId).toBeUndefined();
+});
+
+test('an oversized frame still reports its reqId', () => {
+  const raw = j({
+    v,
+    type: 'rooms',
+    reqId: 'big',
+    pad: 'x'.repeat(MAX_FRAME_BYTES),
+  });
+  const r = parseClientFrame(raw);
+  expect(r.ok === false && r.code).toBe('too_long');
+  expect(r.ok === false && r.reqId).toBe('big');
+});
+
+test('a max-length message of escaped characters fits in a frame', () => {
+  const frame = {
+    v,
+    type: 'send',
+    reqId: 'r'.repeat(200),
+    roomId: 'a'.repeat(200),
+    text: '\u0001'.repeat(MAX_TEXT_LENGTH),
+    tempId: 't'.repeat(100),
+  };
+  expect(parseClientFrame(j(frame)).ok).toBe(true);
 });
 
 test('whitespace-only and empty text pass the parser', () => {
@@ -207,7 +264,8 @@ test('parseServerFrame', () => {
 test('constants and helpers', () => {
   expect(PROTOCOL_VERSION).toBe(1);
   expect(MAX_TEXT_LENGTH).toBe(4000);
-  expect(MAX_FRAME_BYTES).toBe(16384);
+  expect(MAX_FRAME_BYTES).toBe(32768);
+  expect(MAX_SOCKET_BYTES).toBe(65536);
   expect(teamReaderKey('ops')).toBe('team:ops');
   expect(SYSTEM_USER_ID).toBe('system');
 });

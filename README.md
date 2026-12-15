@@ -237,7 +237,8 @@ in v1.
 - Messages are plain text, trimmed, 1 to 4,000 characters. Length counts UTF-16 code
   units, so an emoji counts as 2.
 - 10 messages per 10 seconds per connection by default (`rateLimit`).
-- Frames larger than 16 KB are rejected.
+- Frames larger than 32 KB get a `too_long` error reply; frames larger than 64 KB
+  close the connection (1009). A 4,000 character message always fits.
 - Duplicate-send protection: each send carries a temporary id, and the server
   remembers the last 10,000 sends for 5 minutes, server-wide. A message retried after
   a reconnect is delivered once.

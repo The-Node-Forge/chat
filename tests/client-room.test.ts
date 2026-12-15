@@ -303,16 +303,20 @@ describe('send', () => {
     expect(sentOf(s, 'send')).toHaveLength(1);
   });
 
-  it.each(['rate_limited', 'forbidden', 'too_long', 'not_found'])(
-    'marks the send failed on %s',
-    async (code) => {
-      const { s, h } = await opened();
-      h.send('hi');
-      reply(s, lastSent(s, 'send'), { type: 'error', code, message: code });
-      await flush();
-      expect(h.messages[0]).toMatchObject({ status: 'failed' });
-    },
-  );
+  it.each([
+    'rate_limited',
+    'forbidden',
+    'too_long',
+    'not_found',
+    'invalid',
+    'internal',
+  ])('marks the send failed on %s', async (code) => {
+    const { s, h } = await opened();
+    h.send('hi');
+    reply(s, lastSent(s, 'send'), { type: 'error', code, message: code });
+    await flush();
+    expect(h.messages[0]).toMatchObject({ status: 'failed' });
+  });
 
   it('marks the send failed on a malformed result', async () => {
     const { s, h } = await opened();

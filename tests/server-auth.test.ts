@@ -8,7 +8,7 @@ import type {
   HandlerFactory,
   ServerContext,
 } from '../src/server/chat-server.js';
-import { MAX_FRAME_BYTES } from '../src/shared/protocol.js';
+import { MAX_FRAME_BYTES, MAX_SOCKET_BYTES } from '../src/shared/protocol.js';
 import { memoryStorage } from '../src/server/storage/memory.js';
 import { connect, rawConnect, startCore, startServer } from './helpers.js';
 import type { TestSocket } from './helpers.js';
@@ -312,11 +312,24 @@ describe('after auth', () => {
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
-  test('oversized frame closes 1009 and server stays up', async () => {
+  test('a frame over the frame limit gets a too_long reply, not a close', async () => {
+    await start();
+    const ws = await conn('ta');
+    await ws.next('ready');
+    ws.send(
+      j({ v: 1, type: 'rooms', reqId: 'r1', pad: 'x'.repeat(MAX_FRAME_BYTES) }),
+    );
+    const err = await ws.next('error');
+    expect(err).toMatchObject({ code: 'too_long', reqId: 'r1' });
+    ws.send(j({ v: 1, type: 'rooms', reqId: 'r2' }));
+    await ws.next('rooms.result');
+  });
+
+  test('a frame over the socket limit closes 1009 and server stays up', async () => {
     await start();
     const big = await conn('ta');
     await big.next('ready');
-    big.send('x'.repeat(MAX_FRAME_BYTES + 10));
+    big.send('x'.repeat(MAX_SOCKET_BYTES + 10));
     expect(await big.closed).toBe(1009);
     const ok = await conn('tb');
     await ok.next('ready');
