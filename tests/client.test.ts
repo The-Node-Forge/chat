@@ -496,3 +496,98 @@ describe('incoming frames', () => {
     expect(got).toHaveLength(0);
   });
 });
+
+describe('send', () => {
+  it('sends fire-and-forget frames and reports delivery', async () => {
+    const { c, s } = await connected();
+    expect(c.send({ type: 'typing', roomId: 'r' })).toBe(true);
+    expect(s.sent[1]).toEqual({ v: 1, type: 'typing', roomId: 'r' });
+    expect(c.send({ type: 'close', roomId: 'r' })).toBe(true);
+  });
+
+  it('returns false when not connected or the socket throws', async () => {
+    const c = make();
+    expect(c.send({ type: 'typing', roomId: 'r' })).toBe(false);
+    const { c: c2, s } = await connected();
+    s.throwOnSend = true;
+    expect(c2.send({ type: 'typing', roomId: 'r' })).toBe(false);
+  });
+});
+
+describe('send failures', () => {
+  it('cleans up and rejects when send throws in request', async () => {
+    const { c, s } = await connected();
+    s.throwOnSend = true;
+    await expect(c.request({ type: 'open', roomId: 'a' })).rejects.toMatchObject({
+      code: 'timeout',
+      message: 'send failed',
+    });
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('treats a throwing auth send as a drop', async () => {
+    const c = make();
+    const p = c.connect();
+    await Promise.resolve();
+    const s = FakeSocket.last;
+    s.throwOnSend = true;
+    s.open();
+    await expect(p).rejects.toMatchObject({ code: 'internal' });
+    expect(c.status).toBe('closed');
+  });
+
+  it('reconnects when the auth send throws after a session', async () => {
+    const { c, s } = await connected();
+    s.serverClose(1006);
+    await jest.advanceTimersByTimeAsync(100);
+    const s2 = FakeSocket.last;
+    s2.throwOnSend = true;
+    s2.open();
+    expect(c.status).toBe('reconnecting');
+  });
+});
+
+describe('stale sockets', () => {
+  async function reconnected() {
+    const { c, s: old } = await connected();
+    old.serverClose(1006);
+    await jest.advanceTimersByTimeAsync(100);
+    const cur = FakeSocket.last;
+    cur.open();
+    cur.serverSend({ v: 1, type: 'ready', user });
+    return { c, old, cur };
+  }
+
+  it('ignores a late close from an old socket', async () => {
+    const { c, old } = await reconnected();
+    const statuses: ClientStatus[] = [];
+    c.on('status', (s) => statuses.push(s));
+    old.serverClose(1006);
+    await jest.advanceTimersByTimeAsync(60000);
+    expect(statuses).toEqual([]);
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(c.status).toBe('open');
+  });
+
+  it('ignores frames from an old socket', async () => {
+    const { c, old } = await reconnected();
+    const got: unknown[] = [];
+    c.on('message', (m) => got.push(m));
+    c.onFrame((f) => got.push(f));
+    old.serverSend({
+      v: 1,
+      type: 'message',
+      message: { id: 'm', roomId: 'r', userId: 'u', text: 't', createdAt: 1 },
+    });
+    old.serverSend({ v: 1, type: 'ready', user: { id: 'evil' } });
+    expect(got).toEqual([]);
+    expect(c.user).toEqual(user);
+  });
+
+  it('does not send auth from an old socket opening late', async () => {
+    const { old } = await reconnected();
+    old.sent.length = 0;
+    old.open();
+    expect(old.sent).toEqual([]);
+  });
+});

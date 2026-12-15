@@ -52,6 +52,12 @@ export type RequestFrame = DistributiveOmit<
   'v' | 'reqId'
 >;
 
+// fire-and-forget frames: client frames without a reqId, minus v and auth
+export type SendFrame = DistributiveOmit<
+  Exclude<ClientFrame, { reqId: string } | { type: 'auth' }>,
+  'v'
+>;
+
 export type ChatClient = {
   readonly status: ClientStatus;
   readonly user: ChatUser | null;
@@ -67,6 +73,8 @@ export type ChatClient = {
   on(event: 'read', fn: (r: ReadState) => void): () => void;
   on(event: 'error', fn: (e: ChatRequestError) => void): () => void;
   request<T extends ServerFrame = ServerFrame>(frame: RequestFrame): Promise<T>;
+  // fire-and-forget (typing, close); false when not connected or send failed
+  send(frame: SendFrame): boolean;
   // raw server frames after auth, for room handles
   onFrame(fn: (frame: ServerFrame) => void): () => void;
 };
@@ -343,7 +351,17 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
     ws.onopen = () => {
       if (ws !== socket) return;
       const auth: ClientFrame = { v: PROTOCOL_VERSION, type: 'auth', token };
-      ws.send(JSON.stringify(auth));
+      try {
+        ws.send(JSON.stringify(auth));
+      } catch {
+        ws.onclose = null;
+        try {
+          ws.close();
+        } catch {
+          // already closing
+        }
+        handleDrop(1006);
+      }
     };
     ws.onmessage = (ev: MessageEvent) => onRaw(ws, ev.data);
     ws.onclose = (ev: CloseEvent) => {
@@ -403,6 +421,17 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
     settleWaiter(new ChatRequestError('internal', 'client closed'));
   }
 
+  function send(frame: SendFrame): boolean {
+    const ws = socket;
+    if (!ws || !ready) return false;
+    try {
+      ws.send(JSON.stringify({ ...frame, v: PROTOCOL_VERSION }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function request<T extends ServerFrame = ServerFrame>(
     frame: RequestFrame,
   ): Promise<T> {
@@ -422,7 +451,13 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
         reject,
         timer: t,
       });
-      ws.send(JSON.stringify({ ...frame, v: PROTOCOL_VERSION, reqId }));
+      try {
+        ws.send(JSON.stringify({ ...frame, v: PROTOCOL_VERSION, reqId }));
+      } catch {
+        clearTimeout(t);
+        pending.delete(reqId);
+        reject(new ChatRequestError('timeout', 'send failed'));
+      }
     });
   }
 
@@ -450,6 +485,7 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
     on: ((event: keyof Events, fn: (v: never) => void) =>
       emitter.on(event, fn as never)) as ChatClient['on'],
     request,
+    send,
     onFrame: (fn) => emitter.on('frame', fn),
   };
 }

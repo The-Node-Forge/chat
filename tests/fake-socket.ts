@@ -12,17 +12,20 @@ export class FakeSocket {
   onclose: ((ev: { code: number }) => void) | null = null;
   sent: Record<string, unknown>[] = [];
   closedByClient = false;
+  throwOnSend = false;
 
   constructor(public url: string) {
     FakeSocket.instances.push(this);
   }
 
   send(data: string): void {
+    if (this.throwOnSend) throw new Error('send failed');
     this.sent.push(JSON.parse(data) as Record<string, unknown>);
   }
 
-  close(): void {
+  close(code = 1005): void {
     this.closedByClient = true;
+    setTimeout(() => this.onclose?.({ code }), 0);
   }
 
   open(): void {

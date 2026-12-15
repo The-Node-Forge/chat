@@ -17,5 +17,6 @@ export type {
   ChatClientOptions,
   ClientStatus,
   RequestFrame,
+  SendFrame,
 } from './chat-client.js';
 export { reconnectDelay } from './backoff.js';
