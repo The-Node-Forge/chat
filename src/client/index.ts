@@ -11,3 +11,11 @@ export type {
   RoomSummary,
   ErrorCode,
 } from '../shared/types.js';
+export { createChatClient, ChatRequestError } from './chat-client.js';
+export type {
+  ChatClient,
+  ChatClientOptions,
+  ClientStatus,
+  RequestFrame,
+} from './chat-client.js';
+export { reconnectDelay } from './backoff.js';
