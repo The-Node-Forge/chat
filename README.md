@@ -25,7 +25,7 @@ npm install @the-node-forge/chat
 ```
 
 Requires Node 22 or newer. TypeScript users who use the server types also need
-`@types/node` and `@types/ws` (the declarations reference them).
+`@types/node`.
 
 ## Quick start
 
@@ -251,8 +251,8 @@ createChatServer({ /* ... */ storage: memoryStorage() }); // default, lost on re
 createChatServer({ /* ... */ storage: sqliteStorage({ file: 'chat.db' }) });
 ```
 
-`sqliteStorage` uses Node's built-in `node:sqlite`, loaded only when you call it.
-Notes:
+`sqliteStorage` needs Node 22.5 or newer. It uses Node's built-in `node:sqlite`,
+loaded only when you call it. Notes:
 
 - On Node 22 and 24 `node:sqlite` is still flagged experimental and Node prints a
   warning when it loads. Other users never see it.
@@ -418,7 +418,9 @@ const room = await client.openRoom('support-123');
 
 room.on('change', () => render(room.messages));
 await room.loadOlder(); // page back through history
-const pending = room.send('hello'); // optimistic; status 'sending' or 'failed'
+// optimistic; status 'sending' or 'failed'. Throws ChatRequestError
+// ('empty' or 'too_long') synchronously for bad text
+const pending = room.send('hello');
 room.retry(pending.tempId);
 room.typing();
 room.markRead();
@@ -434,12 +436,12 @@ reject with `ChatRequestError`, which has a `code`.
 
 ## Entry points
 
-| Import                         | Use                                                                                     |
-| ------------------------------ | --------------------------------------------------------------------------------------- |
-| `@the-node-forge/chat/server`  | `createChatServer`, `memoryStorage`, `sqliteStorage`, `storageConformance`, `ChatError` |
-| `@the-node-forge/chat/client`  | `createChatClient`, `ChatRequestError`, `reconnectDelay`                                |
-| `@the-node-forge/chat/element` | `defineChatElement`, `PARTS`                                                            |
-| `.../dist/browser/element.js`  | Single-file bundle for `<script>` tags (unpkg, jsDelivr)                                |
+| Import                            | Use                                                                                                                                                       |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@the-node-forge/chat/server`     | `createChatServer`, `memoryStorage`, `sqliteStorage`, `storageConformance`, `ChatError`, `canAccess`, `readerKeyFor`, `MAX_TEXT_LENGTH`, `SYSTEM_USER_ID` |
+| `@the-node-forge/chat/client`     | `createChatClient`, `ChatRequestError`, `reconnectDelay`, `MAX_TEXT_LENGTH`, `SYSTEM_USER_ID`                                                             |
+| `@the-node-forge/chat/element`    | `defineChatElement`, `PARTS`                                                                                                                              |
+| `@the-node-forge/chat/element.js` | Alias for the single-file bundle (`dist/browser/element.js`) for `<script>` tags (unpkg, jsDelivr)                                                        |
 
 `defineChatElement(tagName = 'node-chat')` registers the element and does nothing if
 the name is taken or no DOM exists, so importing it in Node is safe.

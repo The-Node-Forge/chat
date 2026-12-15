@@ -2,7 +2,7 @@
 // installs the packed tarball into an empty project so only what consumers get from npm
 // is available, then type-checks tests/package/isolated.ts under three module
 // resolutions, loads every subpath in tests/package/exports.json via import() and require(),
-// checks the browser bundle shipped,, and runs
+// checks the browser bundle shipped, and runs
 // `--version` for every package.json "bin".
 
 import { execFileSync } from 'node:child_process';

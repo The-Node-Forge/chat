@@ -52,12 +52,12 @@ in v1.
 
 ## Entry points
 
-| Import                         | Use                                                                                     |
-| ------------------------------ | --------------------------------------------------------------------------------------- |
-| `@the-node-forge/chat/server`  | `createChatServer`, `memoryStorage`, `sqliteStorage`, `storageConformance`, `ChatError` |
-| `@the-node-forge/chat/client`  | `createChatClient`, `ChatRequestError`, `reconnectDelay`                                |
-| `@the-node-forge/chat/element` | `defineChatElement`, `PARTS`                                                            |
-| `.../dist/browser/element.js`  | Single-file bundle for `<script>` tags (unpkg, jsDelivr)                                |
+| Import                            | Use                                                                                                                                                       |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@the-node-forge/chat/server`     | `createChatServer`, `memoryStorage`, `sqliteStorage`, `storageConformance`, `ChatError`, `canAccess`, `readerKeyFor`, `MAX_TEXT_LENGTH`, `SYSTEM_USER_ID` |
+| `@the-node-forge/chat/client`     | `createChatClient`, `ChatRequestError`, `reconnectDelay`, `MAX_TEXT_LENGTH`, `SYSTEM_USER_ID`                                                             |
+| `@the-node-forge/chat/element`    | `defineChatElement`, `PARTS`                                                                                                                              |
+| `@the-node-forge/chat/element.js` | Alias for the single-file bundle (`dist/browser/element.js`) for `<script>` tags (unpkg, jsDelivr)                                                        |
 
 `defineChatElement(tagName = 'node-chat')` registers the element and does nothing if
 the name is taken or no DOM exists, so importing it in Node is safe.

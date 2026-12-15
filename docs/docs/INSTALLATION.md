@@ -16,7 +16,7 @@ sidebar_position: 2
 npm install @the-node-forge/chat
 ```
 
-TypeScript users who use the server types also need `@types/node` and `@types/ws`.
+TypeScript users who use the server types also need `@types/node`.
 
 ### Entry points
 

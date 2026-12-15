@@ -1,6 +1,6 @@
 {
   "name": "@the-node-forge/chat",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "WebSocket chat server, headless browser client, and a restyleable <node-chat> web component.",
   "type": "module",
   "exports": {

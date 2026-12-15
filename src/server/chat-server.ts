@@ -86,6 +86,7 @@ export type ChatServer = {
   listening(): Promise<void>;
 };
 
+/** @internal */
 // per-connection state; user is set once auth succeeds
 export type Conn = {
   ws: WebSocket;
@@ -93,6 +94,7 @@ export type Conn = {
   subscriptions: Set<string>;
 };
 
+/** @internal */
 // everything a frame handler needs
 export type ServerContext = {
   options: ChatServerOptions;
@@ -110,15 +112,19 @@ export type ServerContext = {
   report(err: unknown): void;
 };
 
+/** @internal */
 export type BroadcastOptions = { exclude?: Conn; subscribersOnly?: boolean };
 
+/** @internal */
 export type PostAuthFrame = Exclude<ClientFrame, { type: 'auth' }>;
 
+/** @internal */
 export type FrameHandlers = {
   onFrame(conn: Conn, frame: PostAuthFrame): Promise<void>;
   onDisconnect?(conn: Conn): void;
 };
 
+/** @internal */
 // created once per server instance so per-server state is never shared
 export type HandlerFactory = (ctx: ServerContext) => FrameHandlers;
 
@@ -151,6 +157,7 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
   return createServerCore(options, createHandlers()).server;
 }
 
+/** @internal */
 // internal: not exported from the package entry
 export function createServerCore(
   options: ChatServerOptions,

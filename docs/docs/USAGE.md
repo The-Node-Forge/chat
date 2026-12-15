@@ -182,8 +182,8 @@ createChatServer({ /* ... */ storage: memoryStorage() }); // default, lost on re
 createChatServer({ /* ... */ storage: sqliteStorage({ file: 'chat.db' }) });
 ```
 
-`sqliteStorage` uses Node's built-in `node:sqlite`, loaded only when you call it.
-Notes:
+`sqliteStorage` needs Node 22.5 or newer. It uses Node's built-in `node:sqlite`,
+loaded only when you call it. Notes:
 
 - On Node 22 and 24 `node:sqlite` is still flagged experimental and Node prints a
   warning when it loads. Other users never see it.
@@ -349,7 +349,9 @@ const room = await client.openRoom('support-123');
 
 room.on('change', () => render(room.messages));
 await room.loadOlder(); // page back through history
-const pending = room.send('hello'); // optimistic; status 'sending' or 'failed'
+// optimistic; status 'sending' or 'failed'. Throws ChatRequestError
+// ('empty' or 'too_long') synchronously for bad text
+const pending = room.send('hello');
 room.retry(pending.tempId);
 room.typing();
 room.markRead();
