@@ -232,6 +232,8 @@ export function renderInbox(
     const s = items.find((x) => x.room.id === r.roomId);
     if (!s || s.unread === 0) return;
     if (r.readerKey !== (teamKeyOf(s) ?? me)) return;
+    // a read short of the newest message leaves the count for a refresh to fix
+    if (s.lastMessage && r.messageId < s.lastMessage.id) return;
     s.unread = 0;
     renderItems();
   }

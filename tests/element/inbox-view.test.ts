@@ -339,7 +339,7 @@ describe('renderInbox', () => {
     let resolve!: (v: { rooms: RoomSummary[]; hasMore: boolean }) => void;
     t.listRooms.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
     const p = t.view.refresh();
-    t.fire('read', { roomId: 'a', readerKey: 'me', messageId: 'm' });
+    t.fire('read', { roomId: 'a', readerKey: 'me', messageId: 'z' });
     resolve({ rooms: [summary('a', 4)], hasMore: false });
     await p;
     expect(badge(t.container)).toBeNull();
@@ -416,11 +416,21 @@ describe('renderInbox', () => {
     await flush();
     t.fire('read', { roomId: 'a', readerKey: 'u2', messageId: 'm' });
     expect(badge(t.container, 0)?.textContent).toBe('3');
-    t.fire('read', { roomId: 'a', readerKey: 'me', messageId: 'm' });
+    t.fire('read', { roomId: 'a', readerKey: 'me', messageId: 'z' });
     expect(badge(t.container, 0)).toBeNull();
-    t.fire('read', { roomId: 'nope', readerKey: 'me', messageId: 'm' });
-    t.fire('read', { roomId: 'a', readerKey: 'me', messageId: 'm' });
+    t.fire('read', { roomId: 'nope', readerKey: 'me', messageId: 'z' });
+    t.fire('read', { roomId: 'a', readerKey: 'me', messageId: 'z' });
     expect(badge(t.container, 1)?.textContent).toBe('2');
+  });
+
+  it('keeps the badge for a read older than the last message', async () => {
+    const t = setup([{ rooms: [summary('a', 3)], hasMore: false }]);
+    await flush();
+    const last = msg('a', 'hi');
+    t.fire('read', { roomId: 'a', readerKey: 'me', messageId: 'm-a-0001-2' });
+    expect(badge(t.container)?.textContent).toBe('3');
+    t.fire('read', { roomId: 'a', readerKey: 'me', messageId: last.id });
+    expect(badge(t.container)).toBeNull();
   });
 
   it('uses the team reader key for a team agent who is not a member', async () => {
@@ -436,7 +446,7 @@ describe('renderInbox', () => {
     await flush();
     t.fire('read', { roomId: 'a', readerKey: 'agent', messageId: 'm' });
     expect(badge(t.container)?.textContent).toBe('3');
-    t.fire('read', { roomId: 'a', readerKey: 'team:support', messageId: 'm' });
+    t.fire('read', { roomId: 'a', readerKey: 'team:support', messageId: 'z' });
     expect(badge(t.container)).toBeNull();
   });
 
