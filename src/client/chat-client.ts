@@ -10,6 +10,8 @@ import type {
 } from '../shared/types.js';
 import { reconnectDelay } from './backoff.js';
 import { Emitter } from './emitter.js';
+import { openRoomHandle } from './room.js';
+import type { RoomHandle } from './room.js';
 
 export type ClientStatus =
   'idle' | 'connecting' | 'open' | 'reconnecting' | 'closed';
@@ -66,7 +68,8 @@ export type ChatClient = {
   listRooms(opts?: {
     before?: { at: number; id: string };
   }): Promise<{ rooms: RoomSummary[]; hasMore: boolean }>;
-  openRoom(roomId: string): Promise<never>;
+  // the same handle while open; concurrent calls share one request
+  openRoom(roomId: string): Promise<RoomHandle>;
   profile(id: string): UserProfile | undefined;
   on(event: 'status', fn: (s: ClientStatus) => void): () => void;
   on(event: 'message', fn: (m: Message) => void): () => void;
@@ -95,7 +98,7 @@ type Pending = {
 
 type Waiter = { resolve: () => void; reject: (e: Error) => void };
 
-const isObj = (x: unknown): x is Record<string, unknown> =>
+export const isObj = (x: unknown): x is Record<string, unknown> =>
   typeof x === 'object' && x !== null && !Array.isArray(x);
 
 function toProfile(x: unknown): UserProfile | null {
@@ -106,7 +109,7 @@ function toProfile(x: unknown): UserProfile | null {
   return p;
 }
 
-function toMessage(x: unknown): Message | null {
+export function toMessage(x: unknown): Message | null {
   if (!isObj(x)) return null;
   const { id, roomId, userId, text, createdAt } = x;
   if (
@@ -121,7 +124,7 @@ function toMessage(x: unknown): Message | null {
   return { id, roomId, userId, text, createdAt };
 }
 
-function toReadState(x: unknown): ReadState | null {
+export function toReadState(x: unknown): ReadState | null {
   if (!isObj(x)) return null;
   const { roomId, readerKey, messageId } = x;
   if (
@@ -470,7 +473,29 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
     return { rooms, hasMore: res.hasMore === true };
   }
 
-  return {
+  const handles = new Map<string, RoomHandle>();
+  const opening = new Map<string, Promise<RoomHandle>>();
+
+  function openRoom(roomId: string): Promise<RoomHandle> {
+    const open = handles.get(roomId);
+    if (open) return Promise.resolve(open);
+    const inflight = opening.get(roomId);
+    if (inflight) return inflight;
+    // a handle closes once, so its close always removes itself
+    const p = openRoomHandle(api, roomId, {
+      sendTimeoutMs: requestTimeoutMs,
+      onClose: () => handles.delete(roomId),
+    })
+      .then((made) => {
+        handles.set(roomId, made);
+        return made;
+      })
+      .finally(() => opening.delete(roomId));
+    opening.set(roomId, p);
+    return p;
+  }
+
+  const api: ChatClient = {
     get status() {
       return status;
     },
@@ -480,7 +505,7 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
     connect,
     close,
     listRooms,
-    openRoom: () => Promise.reject(new Error('openRoom is not implemented yet')),
+    openRoom,
     profile: (id) => profiles.get(id),
     on: ((event: keyof Events, fn: (v: never) => void) =>
       emitter.on(event, fn as never)) as ChatClient['on'],
@@ -488,4 +513,5 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
     send,
     onFrame: (fn) => emitter.on('frame', fn),
   };
+  return api;
 }

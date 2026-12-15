@@ -414,11 +414,6 @@ describe('requests', () => {
     });
     expect(await p).toEqual({ rooms: [], hasMore: false });
   });
-
-  it('openRoom is a stub for now', async () => {
-    const { c } = await connected();
-    await expect(c.openRoom('r')).rejects.toThrow('not implemented');
-  });
 });
 
 describe('incoming frames', () => {

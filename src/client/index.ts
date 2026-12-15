@@ -19,4 +19,5 @@ export type {
   RequestFrame,
   SendFrame,
 } from './chat-client.js';
+export type { RoomHandle, PendingMessage } from './room.js';
 export { reconnectDelay } from './backoff.js';
