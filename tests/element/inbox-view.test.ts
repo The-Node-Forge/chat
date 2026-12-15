@@ -23,7 +23,7 @@ const room = (id: string, over: Partial<RoomView> = {}): RoomView => ({
   ...over,
 });
 const msg = (roomId: string, text: string, userId = 'u2', at = 10): Message => ({
-  id: `m-${roomId}-${text.length}-${at}`,
+  id: `m-${roomId}-${String(at).padStart(4, '0')}-${text.length}`,
   roomId,
   userId,
   text,
@@ -288,6 +288,49 @@ describe('renderInbox', () => {
     await p;
     await flush();
     expect(t.listRooms).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not double count a burst already in the refresh result', async () => {
+    const t = setup([{ rooms: [summary('a', 0), summary('b', 0)], hasMore: false }]);
+    await flush();
+    let resolve!: (v: { rooms: RoomSummary[]; hasMore: boolean }) => void;
+    t.listRooms.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
+    const p = t.view.refresh();
+    const m1 = msg('b', 'first', 'u2', 30);
+    const m2 = msg('b', 'second', 'u2', 40);
+    t.fire('message', m1);
+    t.fire('message', m2);
+    resolve({
+      rooms: [{ room: room('b'), lastMessage: m2, unread: 2 }, summary('a', 0)],
+      hasMore: false,
+    });
+    await p;
+    const previews = Array.from(
+      t.container.querySelectorAll('[data-part~="roomPreview"]'),
+    ).map((n) => n.textContent);
+    expect(previews).toEqual(['second', 'hi']);
+    expect(badge(t.container, 0)?.textContent).toBe('2');
+    expect(badge(t.container, 1)).toBeNull();
+  });
+
+  it('bumps once when the result only has the earlier message', async () => {
+    const t = setup([{ rooms: [summary('b', 0)], hasMore: false }]);
+    await flush();
+    let resolve!: (v: { rooms: RoomSummary[]; hasMore: boolean }) => void;
+    t.listRooms.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
+    const p = t.view.refresh();
+    const m1 = msg('b', 'first', 'u2', 30);
+    t.fire('message', m1);
+    t.fire('message', msg('b', 'second', 'u2', 40));
+    resolve({
+      rooms: [{ room: room('b'), lastMessage: m1, unread: 1 }],
+      hasMore: false,
+    });
+    await p;
+    expect(
+      t.container.querySelector('[data-part~="roomPreview"]')?.textContent,
+    ).toBe('second');
+    expect(badge(t.container)?.textContent).toBe('2');
   });
 
   it('keeps a read that arrives during a refresh', async () => {

@@ -785,7 +785,7 @@ describe('<node-chat view="inbox">', () => {
   });
 
   it('switches between room and inbox when view changes', async () => {
-    const { el, s } = await inbox();
+    const { el } = await inbox();
     expect(items(el)).toHaveLength(2);
     el.setAttribute('room', 'r1');
     el.setAttribute('view', 'room');
@@ -799,6 +799,5 @@ describe('<node-chat view="inbox">', () => {
     expect(items(el)).toHaveLength(0);
     expect(q(el, 'bubbleOther')?.textContent).toContain('text m1');
     expect(el.querySelectorAll('[style]')).toHaveLength(0);
-    void s;
   });
 });

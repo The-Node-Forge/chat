@@ -205,7 +205,8 @@ export function renderInbox(
       return;
     }
     const s = items[i]!;
-    if (s.lastMessage?.id === m.id) return;
+    // ids sort in creation order, so an older or same message is already counted
+    if (s.lastMessage && s.lastMessage.id >= m.id) return;
     const mine = m.userId === me || m.userId === SYSTEM_USER_ID;
     const next: RoomSummary = {
       room: { ...s.room, lastMessageAt: m.createdAt },
