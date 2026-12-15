@@ -64,12 +64,23 @@ describe.each(['memory', 'sqlite'] as const)('e2e (%s storage)', (kind) => {
     await server.listening();
   }
 
-  async function client(userId: string): Promise<ChatClient> {
+  // raw message frames per text, counted before the room handle dedupes
+  function countFrames(c: ChatClient): Map<string, number> {
+    const counts = new Map<string, number>();
+    c.onFrame((f) => {
+      if (f.type !== 'message') return;
+      const { text } = (f as unknown as { message: { text: string } }).message;
+      counts.set(text, (counts.get(text) ?? 0) + 1);
+    });
+    return counts;
+  }
+
+  async function client(userId: string, delayMs = 10): Promise<ChatClient> {
     const c = createChatClient({
       url: `ws://127.0.0.1:${server.address()!.port}/chat`,
       token: `t-${userId}`,
       WebSocket: WebSocket as unknown as typeof globalThis.WebSocket,
-      reconnect: { minDelayMs: 10, maxDelayMs: 50 },
+      reconnect: { minDelayMs: delayMs, maxDelayMs: delayMs },
     });
     clients.push(c);
     await c.connect();
@@ -152,6 +163,9 @@ describe.each(['memory', 'sqlite'] as const)('e2e (%s storage)', (kind) => {
     await waitFor(() => h2.reads.some((r) => r.readerKey === 'team:support'));
     await waitFor(() => c.reads.some((r) => r.readerKey === 'team:support'));
     expect(h2.unread()).toBe(0);
+    expect(h2.reads.find((r) => r.readerKey === 'team:support')!.messageId).toBe(
+      h2.messages[0]!.id,
+    );
     expect((await a2.listRooms()).rooms[0]!.unread).toBe(0);
 
     h2.send('on it');
@@ -162,14 +176,22 @@ describe.each(['memory', 'sqlite'] as const)('e2e (%s storage)', (kind) => {
   it('open room with 20 clients delivers exactly once to the others', async () => {
     const { room } = await server.createRoom({ kind: 'open' });
     const handles: RoomHandle[] = [];
+    const frames: Array<Map<string, number>> = [];
     for (let i = 0; i < 20; i++) {
-      handles.push(await (await client(`u${i}`)).openRoom(room.id));
+      const c = await client(`u${i}`);
+      frames.push(countFrames(c));
+      handles.push(await c.openRoom(room.id));
     }
     handles[0]!.send('hello everyone');
-    await waitFor(() => handles.every((h) => h.messages.length >= 1));
-    // give any duplicate delivery a chance to arrive
-    await new Promise((r) => setTimeout(r, 50));
-    for (const h of handles) expect(texts(h)).toEqual(['hello everyone']);
+    await waitFor(() => handles.every((h) => texts(h).length === 1));
+    // per-socket ordering: a duplicate of the first would arrive before the probe
+    handles[1]!.send('probe');
+    await waitFor(() => handles.every((h) => texts(h).length === 2));
+    frames.forEach((f, i) => {
+      expect(f.get('hello everyone') ?? 0).toBe(i === 0 ? 0 : 1);
+      expect(f.get('probe') ?? 0).toBe(i === 1 ? 0 : 1);
+    });
+    for (const h of handles) expect(texts(h)).toEqual(['hello everyone', 'probe']);
   });
 
   it('sends made while disconnected arrive once, in order, after reconnect', async () => {
@@ -177,8 +199,9 @@ describe.each(['memory', 'sqlite'] as const)('e2e (%s storage)', (kind) => {
       kind: 'private',
       members: ['buyer', 'seller'],
     });
-    const buyer = await client('buyer');
+    const buyer = await client('buyer', 300);
     const seller = await client('seller');
+    const sellerFrames = countFrames(seller);
     const b = await buyer.openRoom(room.id);
     const s = await seller.openRoom(room.id);
 
@@ -187,10 +210,14 @@ describe.each(['memory', 'sqlite'] as const)('e2e (%s storage)', (kind) => {
 
     const statuses: string[] = [];
     buyer.on('status', (st) => statuses.push(st));
-    for (const conn of ctx.connections.get('buyer') ?? []) conn.ws.terminate();
+    const live = [...(ctx.connections.get('buyer') ?? [])];
+    expect(live.length).toBeGreaterThan(0);
+    live.forEach((conn) => conn.ws.terminate());
     await waitFor(() => statuses.includes('reconnecting'));
 
-    b.send('offline from buyer');
+    expect(buyer.status).not.toBe('open');
+    const offline = b.send('offline from buyer');
+    expect(offline.status).toBe('sending');
     s.send('from seller meanwhile');
 
     await waitFor(() => texts(b).length === 3 && texts(s).length === 3);
@@ -198,6 +225,7 @@ describe.each(['memory', 'sqlite'] as const)('e2e (%s storage)', (kind) => {
       ['from seller meanwhile', 'offline from buyer', 'one'].sort(),
     );
     expect(texts(b)).toEqual(texts(s));
+    expect(sellerFrames.get('offline from buyer')).toBe(1);
     const ids = b.messages.map((m) => m.id);
     expect(ids).toEqual([...ids].sort());
     expect(new Set(ids).size).toBe(3);
