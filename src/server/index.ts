@@ -14,3 +14,4 @@ export type {
 export { memoryStorage } from './storage/memory.js';
 export { storageConformance } from './storage/conformance.js';
 export type { ChatStorage } from './storage/types.js';
+export { sqliteStorage } from './storage/sqlite.js';
