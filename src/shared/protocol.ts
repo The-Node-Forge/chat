@@ -186,7 +186,7 @@ export function parseClientFrame(raw: string): ParseResult {
       const tempId = idField(o, 'tempId', MAX_TEMP_ID_LENGTH);
       if (err) return fail(err);
       if (typeof text !== 'string') return fail('text must be a string');
-      if (text.length > MAX_TEXT_LENGTH) {
+      if (text.trim().length > MAX_TEXT_LENGTH) {
         return fail(`text exceeds max length of ${MAX_TEXT_LENGTH}`);
       }
       if (tempId === undefined) return fail('invalid tempId');

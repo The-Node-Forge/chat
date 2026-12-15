@@ -200,3 +200,22 @@ test('constants and helpers', () => {
   expect(teamReaderKey('ops')).toBe('team:ops');
   expect(SYSTEM_USER_ID).toBe('system');
 });
+
+test.each([
+  ['x'.repeat(4000) + '\n'],
+  ['   ' + 'x'.repeat(4000)],
+  ['  ' + 'x'.repeat(4000) + '  \n'],
+])('length limit applies after trimming, text returned untouched', (text) => {
+  const r = parseClientFrame(
+    j({ v, type: 'send', reqId: 'r', roomId: 'a', text, tempId: 't' }),
+  );
+  expect(r.ok && r.frame.type === 'send' && r.frame.text).toBe(text);
+});
+
+test('4001 chars after trimming is rejected', () => {
+  const text = ' ' + 'x'.repeat(4001);
+  const r = parseClientFrame(
+    j({ v, type: 'send', reqId: 'r', roomId: 'a', text, tempId: 't' }),
+  );
+  expect(r.ok).toBe(false);
+});
