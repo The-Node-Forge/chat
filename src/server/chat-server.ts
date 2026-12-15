@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import type http from 'node:http';
+import type { IncomingMessage, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -40,7 +40,7 @@ export class ChatError extends Error {
 }
 
 export type ChatServerOptions = {
-  server?: http.Server;
+  server?: Server;
   port?: number;
   path?: string;
   authenticate: (token: string) => ChatUser | null | Promise<ChatUser | null>;
@@ -361,13 +361,9 @@ export function createServerCore(
   });
 
   const ownServer = options.server ? null : createServer();
-  const httpServer = (options.server ?? ownServer) as http.Server;
+  const httpServer = (options.server ?? ownServer) as Server;
 
-  const onUpgrade = (
-    req: http.IncomingMessage,
-    socket: Duplex,
-    head: Buffer,
-  ): void => {
+  const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer): void => {
     let pathname: string;
     try {
       ({ pathname } = new URL(req.url ?? '/', 'http://localhost'));

@@ -1,1 +1,13 @@
-["greet"]
+{
+  "server": [
+    "createChatServer",
+    "memoryStorage",
+    "sqliteStorage",
+    "storageConformance",
+    "ChatError",
+    "canAccess",
+    "readerKeyFor"
+  ],
+  "client": ["createChatClient", "ChatRequestError", "reconnectDelay"],
+  "element": ["defineChatElement"]
+}
