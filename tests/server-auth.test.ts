@@ -235,12 +235,12 @@ describe('after auth', () => {
     expect(await ws.next('error')).toMatchObject({ code: 'invalid' });
   });
 
-  test('unhandled frame types reply invalid with reqId', async () => {
-    await start();
+  test('core replies with whatever the handler factory sends', async () => {
+    await startCtx();
     const ws = await conn('ta');
     await ws.next('ready');
     ws.send(j({ v: 1, type: 'rooms', reqId: 'q' }));
-    expect(await ws.next('error')).toMatchObject({ code: 'invalid', reqId: 'q' });
+    expect(await ws.next('error')).toMatchObject({ code: 'invalid' });
     ws.send(j({ v: 1, type: 'typing', roomId: 'r' }));
     expect(await ws.next('error')).toMatchObject({ code: 'invalid' });
   });
@@ -541,7 +541,12 @@ describe('room api', () => {
     const m = await server!.sendSystemMessage(room.id, '  hello  ');
     expect(m).toMatchObject({ roomId: room.id, userId: 'system', text: 'hello' });
     expect(await storage.getMessages(room.id, { limit: 10 })).toEqual([m]);
-    expect(await ws.next('message')).toEqual({ v: 1, type: 'message', message: m });
+    expect(await ws.next('message')).toEqual({
+      v: 1,
+      type: 'message',
+      message: m,
+      profile: { id: 'system' },
+    });
     await expect(server!.sendSystemMessage(room.id, '   ')).rejects.toMatchObject({
       code: 'empty',
     });

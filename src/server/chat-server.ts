@@ -28,6 +28,7 @@ import { memoryStorage } from './storage/memory.js';
 import type { ChatStorage } from './storage/types.js';
 import { canAccess } from './access.js';
 import type { AuthorizeAction } from './access.js';
+import { createHandlers } from './handlers.js';
 
 export class ChatError extends Error {
   code: ErrorCode;
@@ -101,11 +102,15 @@ export type ServerContext = {
   newId: () => string;
   send(conn: Conn, frame: ServerFrame): void;
   sendError(conn: Conn, code: ErrorCode, message: string, reqId?: string): void;
-  broadcast(roomId: string, frame: ServerFrame): void;
+  // fan-out from the room's current state: subscribers, plus member and team
+  // conns for private rooms; private targets are rechecked with isAllowed
+  broadcast(room: Room, frame: ServerFrame, opts?: BroadcastOptions): Promise<void>;
   toRoomView(room: Room): RoomView;
   isAllowed(user: ChatUser, room: Room, action: AuthorizeAction): Promise<boolean>;
   report(err: unknown): void;
 };
+
+export type BroadcastOptions = { exclude?: Conn; subscribersOnly?: boolean };
 
 export type PostAuthFrame = Exclude<ClientFrame, { type: 'auth' }>;
 
@@ -142,16 +147,8 @@ function sanitizeUser(raw: unknown): ChatUser | null {
   return user;
 }
 
-// default until the message handlers are plugged in
-const defaultHandlers: HandlerFactory = (ctx) => ({
-  async onFrame(conn, frame) {
-    const reqId = 'reqId' in frame ? frame.reqId : undefined;
-    ctx.sendError(conn, 'invalid', 'unsupported frame', reqId);
-  },
-});
-
 export function createChatServer(options: ChatServerOptions): ChatServer {
-  return createServerCore(options, defaultHandlers).server;
+  return createServerCore(options, createHandlers()).server;
 }
 
 // internal: not exported from the package entry
@@ -189,16 +186,38 @@ export function createServerCore(
     if (reqId !== undefined) frame.reqId = reqId;
     send(conn, frame);
   };
-  const broadcast = (roomId: string, frame: ServerFrame): void => {
-    for (const set of connections.values()) {
-      for (const c of set) if (c.subscriptions.has(roomId)) send(c, frame);
-    }
-  };
   const view = (room: Room): RoomView => toRoomView(room, options.teams);
   const isAllowed: ServerContext['isAllowed'] = async (user, room, action) => {
     const allowed = canAccess(user, room, action);
     if (!options.authorize) return allowed;
     return Boolean(await options.authorize({ user, room, action, allowed }));
+  };
+  const broadcast: ServerContext['broadcast'] = async (room, frame, opts = {}) => {
+    const isPrivate = room.kind === 'private';
+    const targets: Conn[] = [];
+    for (const set of connections.values()) {
+      for (const c of set) {
+        if (c === opts.exclude) continue;
+        if (
+          c.subscriptions.has(room.id) ||
+          (isPrivate && !opts.subscribersOnly && canAccess(c.user, room, 'view'))
+        ) {
+          targets.push(c);
+        }
+      }
+    }
+    for (const c of targets) {
+      if (isPrivate) {
+        let ok = false;
+        try {
+          ok = await isAllowed(c.user, room, 'view');
+        } catch (err) {
+          report(err);
+        }
+        if (!ok) continue;
+      }
+      send(c, frame);
+    }
   };
 
   const ctx: ServerContext = {
@@ -503,7 +522,12 @@ export function createServerCore(
         createdAt: Date.now(),
       };
       await storage.saveMessage(message);
-      broadcast(room.id, { v: 1, type: 'message', message });
+      await broadcast(room, {
+        v: 1,
+        type: 'message',
+        message,
+        profile: { id: SYSTEM_USER_ID },
+      });
       return message;
     },
     close() {

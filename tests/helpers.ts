@@ -18,6 +18,7 @@ export const USERS: Record<string, ChatUser> = {
 
 export type TestSocket = WebSocket & {
   next(type: string, ms?: number): Promise<ServerFrame>;
+  nextWhere(match: (f: ServerFrame) => boolean, ms?: number): Promise<ServerFrame>;
   closed: Promise<number>;
 };
 
@@ -66,13 +67,13 @@ export function rawConnect(
   });
   ws.closed = new Promise((resolve) => ws.on('close', (code) => resolve(code)));
   ws.on('error', () => undefined);
-  ws.next = async (type, ms = 2000) => {
+  ws.nextWhere = async (match, ms = 2000) => {
     const deadline = Date.now() + ms;
     for (;;) {
-      const i = queue.findIndex((f) => f.type === type);
+      const i = queue.findIndex(match);
       if (i >= 0) return queue.splice(i, 1)[0]!;
       const left = deadline - Date.now();
-      if (left <= 0) throw new Error(`timeout waiting for ${type}`);
+      if (left <= 0) throw new Error('timeout waiting for frame');
       await new Promise<void>((resolve) => {
         const t = setTimeout(resolve, left);
         waiters.push(() => {
@@ -82,6 +83,12 @@ export function rawConnect(
       });
     }
   };
+  ws.next = (type, ms) =>
+    ws
+      .nextWhere((f) => f.type === type, ms)
+      .catch(() => {
+        throw new Error(`timeout waiting for ${type}`);
+      });
   return ws;
 }
 
