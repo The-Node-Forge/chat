@@ -14,8 +14,11 @@ export { PARTS } from './class-names.js';
 export type { ClassNames, Part } from './class-names.js';
 export type { ChatErrorDetail } from './room-view.js';
 
+// a string, or a function the client calls on every (re)connect
+export type ChatToken = string | (() => string | Promise<string>);
+
 export type NodeChatElement = HTMLElement & {
-  token: string | undefined;
+  token: ChatToken | undefined;
   classNames: ClassNames;
   client: ChatClient | undefined;
 };
@@ -28,7 +31,7 @@ function createElementClass(): CustomElementConstructor {
   return class NodeChat extends HTMLElement implements NodeChatElement {
     static observedAttributes = ['url', 'room', 'view', 'placeholder'];
 
-    private tokenValue: string | undefined;
+    private tokenValue: ChatToken | undefined;
     private classNamesValue: ClassNames = {};
     private clientValue: ChatClient | undefined;
     // the client in use, and whether this element created it
@@ -45,10 +48,10 @@ function createElementClass(): CustomElementConstructor {
     private lastError: unknown = null;
     private retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-    get token(): string | undefined {
+    get token(): ChatToken | undefined {
       return this.tokenValue;
     }
-    set token(value: string | undefined) {
+    set token(value: ChatToken | undefined) {
       if (value === this.tokenValue) return;
       this.tokenValue = value;
       // a running client reads the latest token on its next (re)connect
@@ -169,7 +172,13 @@ function createElementClass(): CustomElementConstructor {
         }
         // wait for a token instead of failing auth with an empty one
         if (!this.tokenValue) return;
-        client = createChatClient({ url, token: () => this.tokenValue ?? '' });
+        client = createChatClient({
+          url,
+          token: () => {
+            const t = this.tokenValue;
+            return typeof t === 'function' ? t() : (t ?? '');
+          },
+        });
         this.owned = true;
       }
       const c = client;

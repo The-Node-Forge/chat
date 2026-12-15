@@ -513,6 +513,17 @@ describe('<node-chat>', () => {
     expect(FakeSocket.last.sent[0]).toMatchObject({ type: 'auth', token: 'late' });
   });
 
+  it.each([
+    ['a function', () => 'fn-tok'],
+    ['an async function', async () => 'fn-tok'],
+  ])('accepts %s as the token', async (_name, token) => {
+    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token });
+    expect(el.token).toBe(token);
+    await flush();
+    FakeSocket.last.open();
+    expect(FakeSocket.last.sent[0]).toMatchObject({ type: 'auth', token: 'fn-tok' });
+  });
+
   it('uses a new token on the next reconnect without restarting', async () => {
     jest.useFakeTimers();
     try {

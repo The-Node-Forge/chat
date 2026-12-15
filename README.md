@@ -340,11 +340,11 @@ Attributes:
 
 Properties:
 
-| Property     | Description                                                              |
-| ------------ | ------------------------------------------------------------------------ |
-| `token`      | String token for `authenticate`. In `url` mode the element waits for it. |
-| `classNames` | Classes per part, see below.                                             |
-| `client`     | A `ChatClient` to use instead of `url` and `token`.                      |
+| Property     | Description                                                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `token`      | Token for `authenticate`: a string, or a function returning one (may be async), called on every connect. In `url` mode the element waits for it. |
+| `classNames` | Classes per part, see below.                                                                                                                     |
+| `client`     | A `ChatClient` to use instead of `url` and `token`.                                                                                              |
 
 Events (all bubble): `chat-ready` (`{ user }`), `chat-message` (the message),
 `chat-error` (`{ code, message }`), and a cancelable `room-select` (`{ roomId }`)
