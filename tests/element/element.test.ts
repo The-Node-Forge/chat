@@ -552,6 +552,91 @@ describe('<node-chat>', () => {
     expect(FakeSocket.last.sent[0]).toMatchObject({ type: 'auth', token: 'good' });
   });
 
+  describe('a failed first connect', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest.spyOn(Math, 'random').mockReturnValue(1);
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    it('retries with backoff and clears the error once connected', async () => {
+      const { el, events } = create(
+        { url: 'ws://chat', room: 'r1' },
+        { token: 't' },
+      );
+      await flush();
+      FakeSocket.last.serverClose(1006);
+      await flush();
+      expect(q(el, 'error')?.textContent).toBe('connection closed (1006)');
+      jest.advanceTimersByTime(499);
+      await flush();
+      expect(FakeSocket.instances).toHaveLength(1);
+      jest.advanceTimersByTime(1);
+      await flush();
+      expect(FakeSocket.instances).toHaveLength(2);
+      FakeSocket.last.serverClose(4002);
+      await flush();
+      expect(q(el, 'error')?.textContent).toBe('connection closed (4002)');
+      jest.advanceTimersByTime(999);
+      await flush();
+      expect(FakeSocket.instances).toHaveLength(2);
+      jest.advanceTimersByTime(1);
+      const s = await ready();
+      expect(FakeSocket.instances).toHaveLength(3);
+      replyOpen(s, 'r1');
+      await flush();
+      expect(q(el, 'error')?.hidden).toBe(true);
+      expect(q(el, 'form')).toBeTruthy();
+      expect(events['chat-ready']).toHaveLength(1);
+      // reported once for the whole failure streak
+      expect(events['chat-error']!.map((e) => e.detail.code)).toEqual(['internal']);
+    });
+
+    it('stops retrying once removed', async () => {
+      const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 't' });
+      await flush();
+      FakeSocket.last.serverClose(1006);
+      await flush();
+      el.remove();
+      jest.advanceTimersByTime(60000);
+      await flush();
+      expect(FakeSocket.instances).toHaveLength(1);
+    });
+
+    it('does not retry an unauthorized connect', async () => {
+      create({ url: 'ws://chat', room: 'r1' }, { token: 'bad' });
+      await flush();
+      FakeSocket.last.open();
+      FakeSocket.last.serverClose(4001);
+      await flush();
+      jest.advanceTimersByTime(60000);
+      await flush();
+      expect(FakeSocket.instances).toHaveLength(1);
+    });
+
+    it('retries a passed-in client too', async () => {
+      const client = createChatClient({
+        url: 'ws://shared',
+        token: 't',
+        WebSocket: asWebSocket,
+        reconnect: false,
+      });
+      const { el } = create({ room: 'r1' }, { client });
+      await flush();
+      FakeSocket.last.serverClose(1006);
+      await flush();
+      jest.advanceTimersByTime(500);
+      const s = await ready();
+      replyOpen(s, 'r1');
+      await flush();
+      expect(q(el, 'form')).toBeTruthy();
+      expect(q(el, 'error')?.hidden).toBe(true);
+    });
+  });
+
   it('keeps developer children', async () => {
     const el = document.createElement('node-chat') as NodeChatElement;
     el.setAttribute('url', 'ws://chat');

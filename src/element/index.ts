@@ -1,3 +1,4 @@
+import { reconnectDelay } from '../client/backoff.js';
 import { ChatRequestError, createChatClient } from '../client/chat-client.js';
 import type { ChatClient } from '../client/chat-client.js';
 import type { RoomHandle } from '../client/room.js';
@@ -20,6 +21,8 @@ export type NodeChatElement = HTMLElement & {
 };
 
 const DEFAULT_PLACEHOLDER = 'Write a message…';
+// the client reconnects by itself only after a first success
+const FIRST_CONNECT_RETRY = { minDelayMs: 500, maxDelayMs: 10000 };
 
 function createElementClass(): CustomElementConstructor {
   return class NodeChat extends HTMLElement implements NodeChatElement {
@@ -40,6 +43,7 @@ function createElementClass(): CustomElementConstructor {
     private runSeq = 0;
     private roomSeq = 0;
     private lastError: unknown = null;
+    private retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     get token(): string | undefined {
       return this.tokenValue;
@@ -177,11 +181,26 @@ function createElementClass(): CustomElementConstructor {
             this.emit('chat-message', m);
         }),
       );
-      try {
-        await c.connect();
-      } catch (e) {
-        if (run === this.runSeq) this.fail(e);
-        return;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await c.connect();
+          break;
+        } catch (e) {
+          if (run !== this.runSeq) return;
+          // report once per failure streak; later attempts only update the message
+          if (attempt === 0) this.fail(e);
+          else this.showFallbackError(toErrorDetail(e));
+          // a token change restarts an unauthorized element
+          if (e instanceof ChatRequestError && e.code === 'unauthorized') return;
+          await new Promise<void>((resolve) => {
+            this.retryTimer = setTimeout(
+              resolve,
+              reconnectDelay(attempt, FIRST_CONNECT_RETRY),
+            );
+          });
+          this.retryTimer = null;
+          if (run !== this.runSeq) return;
+        }
       }
       if (run !== this.runSeq) return;
       this.ready = true;
@@ -287,6 +306,8 @@ function createElementClass(): CustomElementConstructor {
 
     private teardown(): void {
       this.runSeq += 1;
+      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer = null;
       this.roomSeq += 1;
       this.closeRoom();
       for (const off of this.offs) off();
