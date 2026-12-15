@@ -148,6 +148,17 @@ test('too long text message mentions length', () => {
     }),
   );
   expect(r.ok === false && r.message).toMatch(/length|long/);
+  expect(r.ok === false && r.code).toBe('too_long');
+});
+
+test('other failures carry no code', () => {
+  const r = parseClientFrame(j({ v, type: 'nope' }));
+  expect(r.ok === false && r.code).toBeUndefined();
+});
+
+test('oversized raw frame reports too_long', () => {
+  const r = parseClientFrame('x'.repeat(20000));
+  expect(r.ok === false && r.code).toBe('too_long');
 });
 
 test('whitespace-only and empty text pass the parser', () => {

@@ -1,0 +1,483 @@
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import type http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Duplex } from 'node:stream';
+import { WebSocketServer, WebSocket } from 'ws';
+import type { RawData } from 'ws';
+
+import {
+  MAX_FRAME_BYTES,
+  MAX_TEXT_LENGTH,
+  parseClientFrame,
+} from '../shared/protocol.js';
+import type { ClientFrame, ServerFrame } from '../shared/protocol.js';
+import { createIdGenerator } from '../shared/ids.js';
+import { SYSTEM_USER_ID } from '../shared/types.js';
+import type {
+  ChatUser,
+  ErrorCode,
+  Message,
+  Room,
+  RoomKind,
+  RoomView,
+  UserProfile,
+} from '../shared/types.js';
+import { memoryStorage } from './storage/memory.js';
+import type { ChatStorage } from './storage/types.js';
+import { canAccess } from './access.js';
+import type { AuthorizeAction } from './access.js';
+
+export class ChatError extends Error {
+  code: ErrorCode;
+  constructor(code: ErrorCode, message?: string) {
+    super(message ?? code);
+    this.name = 'ChatError';
+    this.code = code;
+  }
+}
+
+export type ChatServerOptions = {
+  server?: http.Server;
+  port?: number;
+  path?: string;
+  authenticate: (token: string) => ChatUser | null | Promise<ChatUser | null>;
+  authorize?: (ctx: {
+    user: ChatUser;
+    room: Room;
+    action: AuthorizeAction;
+    allowed: boolean;
+  }) => boolean | Promise<boolean>;
+  storage?: ChatStorage;
+  resolveUsers?: (ids: string[]) => UserProfile[] | Promise<UserProfile[]>;
+  teams?: Record<string, { name: string }>;
+  origins?: string[];
+  authTimeoutMs?: number;
+  rateLimit?: { messages: number; perMs: number };
+  maxTextLength?: number;
+  hooks?: {
+    onMessage?(e: {
+      message: Message;
+      room: Room;
+      offlineUserIds: string[];
+    }): void | Promise<void>;
+    onRoomCreated?(room: Room): void | Promise<void>;
+    onError?(err: unknown): void;
+  };
+};
+
+export type ChatServer = {
+  createRoom(input: {
+    id?: string;
+    kind: RoomKind;
+    members?: string[];
+    team?: string;
+    meta?: Record<string, unknown>;
+  }): Promise<{ room: Room; created: boolean }>;
+  getRoom(id: string): Promise<Room | null>;
+  addMember(roomId: string, userId: string): Promise<void>;
+  removeMember(roomId: string, userId: string): Promise<void>;
+  sendSystemMessage(roomId: string, text: string): Promise<Message>;
+  close(): Promise<void>;
+  address(): AddressInfo | null;
+  // resolves once port mode is listening; immediately in server mode
+  listening(): Promise<void>;
+};
+
+// per-connection state; user is set once auth succeeds
+export type Conn = {
+  ws: WebSocket;
+  user: ChatUser;
+  subscriptions: Set<string>;
+};
+
+// everything a frame handler needs
+export type ServerContext = {
+  options: ChatServerOptions;
+  storage: ChatStorage;
+  connections: Map<string, Set<Conn>>;
+  maxTextLength: number;
+  newId: () => string;
+  send(conn: Conn, frame: ServerFrame): void;
+  sendError(conn: Conn, code: ErrorCode, message: string, reqId?: string): void;
+  broadcast(roomId: string, frame: ServerFrame): void;
+  toRoomView(room: Room): RoomView;
+  isAllowed(user: ChatUser, room: Room, action: AuthorizeAction): Promise<boolean>;
+  report(err: unknown): void;
+};
+
+export type FrameHandler = (
+  ctx: ServerContext,
+  conn: Conn,
+  frame: Exclude<ClientFrame, { type: 'auth' }>,
+) => void | Promise<void>;
+
+export function toRoomView(
+  room: Room,
+  teams?: Record<string, { name: string }>,
+): RoomView {
+  if (room.team === undefined) return { ...room };
+  return { ...room, teamName: teams?.[room.team]?.name ?? room.team };
+}
+
+const MAX_USER_ID_LENGTH = 200;
+const isStr = (x: unknown): x is string => typeof x === 'string';
+
+// keep only id/name/avatarUrl/teams with the right types
+function sanitizeUser(raw: unknown): ChatUser | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const o = raw as Record<string, unknown>;
+  if (
+    !isStr(o['id']) ||
+    o['id'].length === 0 ||
+    o['id'].length > MAX_USER_ID_LENGTH
+  ) {
+    return null;
+  }
+  const user: ChatUser = { id: o['id'] };
+  if (isStr(o['name'])) user.name = o['name'];
+  if (isStr(o['avatarUrl'])) user.avatarUrl = o['avatarUrl'];
+  if (Array.isArray(o['teams']) && o['teams'].every(isStr))
+    user.teams = [...o['teams']];
+  return user;
+}
+
+// default until the message handlers are plugged in
+const unhandled: FrameHandler = (ctx, conn, frame) => {
+  const reqId = 'reqId' in frame ? frame.reqId : undefined;
+  ctx.sendError(conn, 'invalid', 'unsupported frame', reqId);
+};
+
+export function createChatServer(
+  options: ChatServerOptions,
+  handler: FrameHandler = unhandled,
+): ChatServer {
+  if (!options.server && options.port === undefined) {
+    throw new TypeError('createChatServer needs either `server` or `port`');
+  }
+  const path = options.path ?? '/chat';
+  const authTimeoutMs = options.authTimeoutMs ?? 5000;
+  const storage = options.storage ?? memoryStorage();
+  const maxTextLength = Math.min(
+    options.maxTextLength ?? MAX_TEXT_LENGTH,
+    MAX_TEXT_LENGTH,
+  );
+  const newId = createIdGenerator();
+  const connections = new Map<string, Set<Conn>>();
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
+
+  const report = (err: unknown): void => {
+    try {
+      options.hooks?.onError?.(err);
+    } catch {
+      // a throwing error hook must never take the server down
+    }
+  };
+
+  const send = (conn: Conn, frame: ServerFrame): void => {
+    if (conn.ws.readyState === WebSocket.OPEN) conn.ws.send(JSON.stringify(frame));
+  };
+  const sendError: ServerContext['sendError'] = (conn, code, message, reqId) => {
+    const frame: ServerFrame = { v: 1, type: 'error', code, message };
+    if (reqId !== undefined) frame.reqId = reqId;
+    send(conn, frame);
+  };
+  const broadcast = (roomId: string, frame: ServerFrame): void => {
+    for (const set of connections.values()) {
+      for (const c of set) if (c.subscriptions.has(roomId)) send(c, frame);
+    }
+  };
+  const view = (room: Room): RoomView => toRoomView(room, options.teams);
+  const isAllowed: ServerContext['isAllowed'] = async (user, room, action) => {
+    const allowed = canAccess(user, room, action);
+    if (!options.authorize) return allowed;
+    return Boolean(await options.authorize({ user, room, action, allowed }));
+  };
+
+  const ctx: ServerContext = {
+    options,
+    storage,
+    connections,
+    maxTextLength,
+    newId,
+    send,
+    sendError,
+    broadcast,
+    toRoomView: view,
+    isAllowed,
+    report,
+  };
+
+  const register = (conn: Conn): void => {
+    let set = connections.get(conn.user.id);
+    if (!set) connections.set(conn.user.id, (set = new Set()));
+    set.add(conn);
+  };
+  const unregister = (conn: Conn): void => {
+    const set = connections.get(conn.user.id);
+    if (!set) return;
+    set.delete(conn);
+    if (set.size === 0) connections.delete(conn.user.id);
+  };
+
+  async function onFrame(conn: Conn, raw: string): Promise<void> {
+    const parsed = parseClientFrame(raw);
+    if (!parsed.ok) {
+      sendError(conn, parsed.code ?? 'invalid', parsed.message, parsed.reqId);
+      return;
+    }
+    const { frame } = parsed;
+    if (frame.type === 'auth') {
+      sendError(conn, 'invalid', 'already authenticated');
+      return;
+    }
+    try {
+      await handler(ctx, conn, frame);
+    } catch (err) {
+      if (err instanceof ChatError) {
+        sendError(
+          conn,
+          err.code,
+          err.message,
+          'reqId' in frame ? frame.reqId : undefined,
+        );
+        return;
+      }
+      report(err);
+      sendError(
+        conn,
+        'internal',
+        'internal error',
+        'reqId' in frame ? frame.reqId : undefined,
+      );
+    }
+  }
+
+  wss.on('connection', (ws: WebSocket) => {
+    let conn: Conn | null = null;
+    let authing = false;
+    let closed = false;
+
+    const timer = setTimeout(() => {
+      if (!conn) ws.close(4002, 'auth timeout');
+    }, authTimeoutMs);
+
+    ws.on('error', report);
+    ws.on('close', () => {
+      closed = true;
+      clearTimeout(timer);
+      if (conn) unregister(conn);
+    });
+
+    async function authenticate(token: string): Promise<void> {
+      authing = true;
+      let user: ChatUser | null = null;
+      try {
+        user = token === '' ? null : sanitizeUser(await options.authenticate(token));
+      } catch (err) {
+        report(err);
+      }
+      if (closed) return;
+      if (!user) {
+        ws.close(4001, 'unauthorized');
+        return;
+      }
+      try {
+        const profile: UserProfile = { id: user.id };
+        if (user.name !== undefined) profile.name = user.name;
+        if (user.avatarUrl !== undefined) profile.avatarUrl = user.avatarUrl;
+        await storage.saveProfiles([profile]);
+      } catch (err) {
+        report(err);
+        ws.close(1011, 'internal error');
+        return;
+      }
+      if (closed) return;
+      clearTimeout(timer);
+      conn = { ws, user, subscriptions: new Set() };
+      register(conn);
+      send(conn, { v: 1, type: 'ready', user });
+    }
+
+    ws.on('message', (data: RawData, isBinary: boolean) => {
+      if (closed) return;
+      const raw = isBinary ? null : data.toString();
+      if (conn) {
+        if (raw === null) sendError(conn, 'invalid', 'binary frames not supported');
+        else void onFrame(conn, raw);
+        return;
+      }
+      if (authing || raw === null) {
+        ws.close(4001, 'unauthorized');
+        return;
+      }
+      const parsed = parseClientFrame(raw);
+      if (!parsed.ok || parsed.frame.type !== 'auth') {
+        ws.close(4001, 'unauthorized');
+        return;
+      }
+      void authenticate(parsed.frame.token);
+    });
+  });
+
+  const ownServer = options.server ? null : createServer();
+  const httpServer = (options.server ?? ownServer) as http.Server;
+
+  const onUpgrade = (
+    req: http.IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ): void => {
+    let pathname: string;
+    try {
+      ({ pathname } = new URL(req.url ?? '/', 'http://localhost'));
+    } catch {
+      pathname = '';
+    }
+    if (pathname !== path) {
+      // leave other paths to the developer's own handlers
+      if (ownServer) socket.destroy();
+      return;
+    }
+    const { origins } = options;
+    if (origins && !origins.includes(req.headers.origin ?? '')) {
+      socket.write(
+        'HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
+      );
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  };
+  httpServer.on('upgrade', onUpgrade);
+
+  let listeningPromise: Promise<void> = Promise.resolve();
+  if (ownServer) {
+    listeningPromise = new Promise<void>((resolve, reject) => {
+      ownServer.once('error', (err) => {
+        report(err);
+        reject(err);
+      });
+      ownServer.listen(options.port, resolve);
+    });
+    listeningPromise.catch(() => undefined);
+  }
+
+  const requireRoom = async (roomId: string): Promise<Room> => {
+    const room = await storage.getRoom(roomId);
+    if (!room) throw new ChatError('not_found', 'room not found');
+    return room;
+  };
+  const requireMemberRoom = async (roomId: string): Promise<Room> => {
+    const room = await requireRoom(roomId);
+    if (room.kind === 'open')
+      throw new ChatError('invalid', 'open rooms have no members');
+    return room;
+  };
+
+  let closePromise: Promise<void> | null = null;
+
+  return {
+    async createRoom(input) {
+      if (input.id !== undefined && (input.id === '' || input.id.length > 200)) {
+        throw new ChatError('invalid', 'invalid room id');
+      }
+      const members = [...new Set(input.members ?? [])];
+      if (
+        input.kind === 'private' &&
+        members.length === 0 &&
+        input.team === undefined
+      ) {
+        throw new ChatError('invalid', 'private room needs members or a team');
+      }
+      const id = input.id ?? randomUUID();
+      const now = Date.now();
+      const room: Room = {
+        id,
+        kind: input.kind,
+        members,
+        createdAt: now,
+        lastMessageAt: now,
+      };
+      if (input.team !== undefined) room.team = input.team;
+      if (input.meta !== undefined) room.meta = input.meta;
+      if (!(await storage.createRoom(room))) {
+        return { room: await requireRoom(id), created: false };
+      }
+      try {
+        await options.hooks?.onRoomCreated?.(room);
+      } catch (err) {
+        report(err);
+      }
+      return { room, created: true };
+    },
+    getRoom: (id) => storage.getRoom(id),
+    async addMember(roomId, userId) {
+      const room = await requireMemberRoom(roomId);
+      if (room.members.includes(userId)) return;
+      await storage.setMembers(roomId, [...room.members, userId]);
+    },
+    async removeMember(roomId, userId) {
+      const room = await requireMemberRoom(roomId);
+      const members = room.members.filter((m) => m !== userId);
+      await storage.setMembers(roomId, members);
+      const updated = { ...room, members };
+      for (const c of connections.get(userId) ?? []) {
+        if (!canAccess(c.user, updated, 'view')) c.subscriptions.delete(roomId);
+      }
+    },
+    async sendSystemMessage(roomId, text) {
+      const room = await requireRoom(roomId);
+      const trimmed = text.trim();
+      if (trimmed.length === 0) throw new ChatError('empty', 'message is empty');
+      if (trimmed.length > maxTextLength)
+        throw new ChatError('too_long', 'message too long');
+      const message: Message = {
+        id: newId(),
+        roomId: room.id,
+        userId: SYSTEM_USER_ID,
+        text: trimmed,
+        createdAt: Date.now(),
+      };
+      await storage.saveMessage(message);
+      broadcast(room.id, { v: 1, type: 'message', message });
+      return message;
+    },
+    close() {
+      closePromise ??= (async () => {
+        httpServer.off('upgrade', onUpgrade);
+        const clients = [...wss.clients];
+        await Promise.all(
+          clients.map(
+            (ws) =>
+              new Promise<void>((resolve) => {
+                if (ws.readyState === WebSocket.CLOSED) return resolve();
+                const t = setTimeout(() => ws.terminate(), 1000);
+                ws.once('close', () => {
+                  clearTimeout(t);
+                  resolve();
+                });
+                ws.close(1001, 'server closing');
+              }),
+          ),
+        );
+        await new Promise<void>((resolve) => wss.close(() => resolve()));
+        if (ownServer) {
+          await listeningPromise.catch(() => undefined);
+          if (ownServer.listening) {
+            await new Promise<void>((resolve) => {
+              ownServer.close(() => resolve());
+              ownServer.closeAllConnections();
+            });
+          }
+        }
+      })();
+      return closePromise;
+    },
+    address() {
+      const a = httpServer.address();
+      return a && typeof a === 'object' ? a : null;
+    },
+    listening: () => listeningPromise,
+  };
+}

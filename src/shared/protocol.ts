@@ -82,7 +82,8 @@ export type ServerFrame =
 
 type Obj = Record<string, unknown>;
 type ParseResult =
-  { ok: true; frame: ClientFrame } | { ok: false; reqId?: string; message: string };
+  | { ok: true; frame: ClientFrame }
+  | { ok: false; reqId?: string; message: string; code?: ErrorCode };
 
 const isObj = (x: unknown): x is Obj =>
   typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -95,7 +96,8 @@ function idField(o: Obj, key: string, max = MAX_ID_LENGTH): string | undefined {
 
 // frames are rebuilt from validated fields only, never spread from the raw object
 export function parseClientFrame(raw: string): ParseResult {
-  if (raw.length > MAX_FRAME_BYTES) return { ok: false, message: 'frame too large' };
+  if (raw.length > MAX_FRAME_BYTES)
+    return { ok: false, message: 'frame too large', code: 'too_long' };
   let o: unknown;
   try {
     o = JSON.parse(raw);
@@ -105,7 +107,8 @@ export function parseClientFrame(raw: string): ParseResult {
   if (!isObj(o)) return { ok: false, message: 'frame must be an object' };
 
   const reqId = idField(o, 'reqId');
-  const fail = (message: string): ParseResult => ({ ok: false, reqId, message });
+  const fail = (message: string, code?: ErrorCode): ParseResult =>
+    code ? { ok: false, reqId, message, code } : { ok: false, reqId, message };
 
   if (o['v'] !== PROTOCOL_VERSION) return fail('unsupported protocol version');
   const { type } = o;
@@ -187,7 +190,7 @@ export function parseClientFrame(raw: string): ParseResult {
       if (err) return fail(err);
       if (typeof text !== 'string') return fail('text must be a string');
       if (text.trim().length > MAX_TEXT_LENGTH) {
-        return fail(`text exceeds max length of ${MAX_TEXT_LENGTH}`);
+        return fail(`text exceeds max length of ${MAX_TEXT_LENGTH}`, 'too_long');
       }
       if (tempId === undefined) return fail('invalid tempId');
       return {
