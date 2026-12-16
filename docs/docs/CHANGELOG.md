@@ -4,10 +4,9 @@ description: A detailed changelog.
 sidebar_position: 5
 ---
 
-### v1.0.0 - YYYY-MM-DD
+### v0.1.0
 
 - Initial release
-
-### v1.0.1 - YYYY-MM-DD
-
-- Bug fix
+- `createChatServer` with memory and SQLite storage, `storageConformance`
+- Headless `createChatClient` with reconnect and offline catch-up
+- `<node-chat>` web component, restyleable with Tailwind classes

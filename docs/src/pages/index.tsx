@@ -8,7 +8,7 @@ export default function Home(): ReactNode {
   return (
     <Layout
       title={`${siteConfig.projectName}`}
-      description="A fully-configured TypeScript NPM package template with built-in CI/CD, automated tests, ESLint, Prettier, and Docusaurus documentation. Get started quickly with best practices for package development"
+      description="Live chat for your own app: a Node WebSocket server, a headless client and a restyleable web component"
     >
       <main>
         <HomepageFeatures />

@@ -1,7 +1,8 @@
 /* eslint-disable no-console */
 // installs the packed tarball into an empty project so only what consumers get from npm
 // is available, then type-checks tests/package/isolated.ts under three module
-// resolutions, loads tests/package/exports.json via import() and require(), and runs
+// resolutions, loads every subpath in tests/package/exports.json via import() and require(),
+// checks the browser bundle shipped, and runs
 // `--version` for every package.json "bin".
 
 import { execFileSync } from 'node:child_process';
@@ -76,21 +77,40 @@ try {
 
   // values go in through env so nothing from package.json is spliced into the code
   const check = `const missing = JSON.parse(process.env.EXPECTED).filter((n) => typeof m[n] !== 'function');
-    if (missing.length) throw new Error('missing exports: ' + missing.join(', '));`;
-  const env = { ...process.env, PKG: pkg.name, EXPECTED: JSON.stringify(expected) };
-  for (const [label, code] of [
-    ['import', `import(process.env.PKG).then((m) => { ${check} })`],
-    ['require', `const m = require(process.env.PKG); ${check}`],
-  ]) {
-    try {
-      execFileSync('node', ['--input-type=commonjs', '-e', code], {
-        cwd: dir,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (err) {
-      failures.push(`${label}(): ${errorLine(err.stderr)}`);
+    if (missing.length) throw new Error(process.env.SUB + ' missing exports: ' + missing.join(', '));`;
+  for (const [sub, names] of Object.entries(expected)) {
+    const env = {
+      ...process.env,
+      PKG: `${pkg.name}/${sub}`,
+      SUB: sub,
+      EXPECTED: JSON.stringify(names),
+    };
+    for (const [label, code] of [
+      ['import', `import(process.env.PKG).then((m) => { ${check} })`],
+      ['require', `const m = require(process.env.PKG); ${check}`],
+    ]) {
+      try {
+        execFileSync('node', ['--input-type=commonjs', '-e', code], {
+          cwd: dir,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (err) {
+        failures.push(`${label}(${sub}): ${errorLine(err.stderr)}`);
+      }
     }
+  }
+
+  const bundle = path.join(
+    dir,
+    'node_modules',
+    ...pkg.name.split('/'),
+    'dist',
+    'browser',
+    'element.js',
+  );
+  if (!existsSync(bundle)) {
+    failures.push('dist/browser/element.js is missing from the tarball');
   }
 
   for (const bin of Object.keys(pkg.bin ?? {})) {
