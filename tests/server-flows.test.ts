@@ -510,8 +510,13 @@ describe('send', () => {
     ({ server } = await startCore(base({}), createHandlers({ now: () => t })));
     await server.createRoom({ id: 'lobby', kind: 'open' });
     const a = await user('a');
+    const a2 = await user('a');
     // user() did not send, so the full budget is left
     for (let i = 0; i < 10; i++) await sendText(a, 'lobby', `m${i}`);
+    // limits are per user, so another tab shares the budget
+    expect(
+      await errorCode(a2, { type: 'send', roomId: 'lobby', text: 'x', tempId: 'tab' }),
+    ).toBe('rate_limited');
     t = 9999;
     expect(
       await errorCode(a, {
@@ -523,8 +528,6 @@ describe('send', () => {
     ).toBe('rate_limited');
     t = 10000;
     await sendText(a, 'lobby', 'again');
-    // limits are per connection
-    const a2 = await user('a');
     await sendText(a2, 'lobby', 'other tab');
   });
 

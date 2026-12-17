@@ -37,6 +37,17 @@ describe('createRateLimiter', () => {
     expect(rl.take('k')).toBe(true);
   });
 
+  test('idle keys are swept after a window', () => {
+    let t = 0;
+    const rl = createRateLimiter({ messages: 1, perMs: 100 }, () => t);
+    rl.take('a');
+    rl.take('b');
+    expect(rl.size()).toBe(2);
+    t = 150;
+    rl.take('c');
+    expect(rl.size()).toBe(1);
+  });
+
   test('defaults to Date.now', () => {
     const rl = createRateLimiter({ messages: 1, perMs: 60000 });
     expect(rl.take('k')).toBe(true);
