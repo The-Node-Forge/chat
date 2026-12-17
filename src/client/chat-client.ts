@@ -149,7 +149,24 @@ function toUser(x: unknown): ChatUser | null {
   return user;
 }
 
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const warned = new Set<string>();
+
+// true for ws:// to a non-local host, where the token would travel unencrypted
+export function isInsecureUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'ws:' && !LOCAL_HOSTS.has(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function createChatClient(options: ChatClientOptions): ChatClient {
+  if (isInsecureUrl(options.url) && !warned.has(options.url)) {
+    warned.add(options.url);
+    console.warn('@the-node-forge/chat: use wss:// so the auth token is encrypted');
+  }
   const reconnectOpts =
     options.reconnect === false
       ? null

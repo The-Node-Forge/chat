@@ -22,7 +22,7 @@ const msg = (id: string, userId = 'u2', roomId = 'r'): Message => ({
 
 function make() {
   return createChatClient({
-    url: 'ws://x',
+    url: 'ws://localhost',
     token: 'tok',
     WebSocket: asWebSocket,
     reconnect: { minDelayMs: 100, maxDelayMs: 100 },
@@ -405,7 +405,7 @@ describe('send', () => {
     ['client.close()', 0],
   ])('fails pending sends on %s, retryable after a reconnect', async (_n, code) => {
     const c = createChatClient({
-      url: 'ws://x',
+      url: 'ws://localhost',
       token: 'tok',
       WebSocket: asWebSocket,
       reconnect: false,

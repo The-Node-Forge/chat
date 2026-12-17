@@ -14,7 +14,6 @@ import { ChatError } from './chat-server.js';
 import type { Conn, HandlerFactory, ServerContext } from './chat-server.js';
 import { createDedupe } from './dedupe.js';
 import { createRateLimiter } from './rate-limit.js';
-import type { RateLimiter } from './rate-limit.js';
 
 const ROOMS_PAGE = 30;
 const MESSAGES_PAGE = 50;
@@ -59,19 +58,9 @@ export function createHandlers(deps: { now?: () => number } = {}): HandlerFactor
     const dedupe = createDedupe(DEDUPE, now);
     // saves in progress per dedupe key, so a racing resend waits for the first
     const inflight = new Map<string, Promise<unknown>>();
-    // limiters live with the conn so they are dropped when it is
-    const limits = new WeakMap<Conn, { send: RateLimiter; typing: RateLimiter }>();
-    const limitsFor = (conn: Conn) => {
-      let l = limits.get(conn);
-      if (!l) {
-        l = {
-          send: createRateLimiter(rate, now),
-          typing: createRateLimiter(TYPING_LIMIT, now),
-        };
-        limits.set(conn, l);
-      }
-      return l;
-    };
+    // keyed by user id so extra connections don't add budget
+    const sendLimit = createRateLimiter(rate, now);
+    const typingLimit = createRateLimiter(TYPING_LIMIT, now);
 
     const loadRoom = async (roomId: string): Promise<Room> => {
       const room = await storage.getRoom(roomId);
@@ -261,7 +250,7 @@ export function createHandlers(deps: { now?: () => number } = {}): HandlerFactor
       if (text.length > ctx.maxTextLength) {
         throw new ChatError('too_long', 'message too long');
       }
-      if (!limitsFor(conn).send.take('send')) {
+      if (!sendLimit.take(user.id)) {
         throw new ChatError('rate_limited', 'too many messages');
       }
       const room = await loadRoom(frame.roomId);
@@ -310,7 +299,7 @@ export function createHandlers(deps: { now?: () => number } = {}): HandlerFactor
     // typing is best effort: anything wrong drops it silently
     async function onTyping(conn: Conn, frame: Frame<'typing'>): Promise<void> {
       if (!isLive(conn) || !conn.subscriptions.has(frame.roomId)) return;
-      if (!limitsFor(conn).typing.take('typing')) return;
+      if (!typingLimit.take(conn.user.id)) return;
       const room = await storage.getRoom(frame.roomId);
       if (!room || !(await ctx.isAllowed(conn.user, room, viewAction(room)))) return;
       await ctx.broadcast(

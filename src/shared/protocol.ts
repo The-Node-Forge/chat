@@ -121,7 +121,7 @@ const tooLarge = (raw: string): boolean =>
   (raw.length * 3 > MAX_FRAME_BYTES && utf8Length(raw) > MAX_FRAME_BYTES);
 
 // best effort, so the sender can match the error to its request
-function reqIdOf(raw: string): string | undefined {
+export function reqIdOf(raw: string): string | undefined {
   if (raw.length > MAX_SOCKET_BYTES) return undefined;
   try {
     const o: unknown = JSON.parse(raw);

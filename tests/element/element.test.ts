@@ -111,13 +111,13 @@ describe('defineChatElement', () => {
 describe('<node-chat>', () => {
   it('connects, opens the room and renders it', async () => {
     const { el, events } = create(
-      { url: 'ws://chat', room: 'r1' },
+      { url: 'ws://localhost/chat', room: 'r1' },
       { token: 'tok' },
     );
     expect(el.hasAttribute('data-node-chat')).toBe(true);
     expect(document.getElementById('node-chat-styles')).toBeTruthy();
     const s = await ready();
-    expect(s.url).toBe('ws://chat');
+    expect(s.url).toBe('ws://localhost/chat');
     expect(s.sent[0]).toMatchObject({ type: 'auth', token: 'tok' });
     replyOpen(s, 'r1', [msg('m1')]);
     await flush();
@@ -134,7 +134,7 @@ describe('<node-chat>', () => {
 
   it('renders broadcast html as text and fires chat-message', async () => {
     const { el, events } = create(
-      { url: 'ws://chat', room: 'r1' },
+      { url: 'ws://localhost/chat', room: 'r1' },
       { token: 'tok' },
     );
     const s = await ready();
@@ -153,7 +153,10 @@ describe('<node-chat>', () => {
   });
 
   it('sends what the user types', async () => {
-    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'tok' });
+    const { el } = create(
+      { url: 'ws://localhost/chat', room: 'r1' },
+      { token: 'tok' },
+    );
     const s = await ready();
     replyOpen(s, 'r1');
     await flush();
@@ -168,7 +171,7 @@ describe('<node-chat>', () => {
 
   it('uses a placeholder attribute', async () => {
     const { el } = create(
-      { url: 'ws://chat', room: 'r1', placeholder: 'Ask us' },
+      { url: 'ws://localhost/chat', room: 'r1', placeholder: 'Ask us' },
       { token: 'tok' },
     );
     const s = await ready();
@@ -189,7 +192,7 @@ describe('<node-chat>', () => {
 
   it('re-applies classNames set after render', async () => {
     const { el } = create(
-      { url: 'ws://chat', room: 'r1' },
+      { url: 'ws://localhost/chat', room: 'r1' },
       { token: 'tok', classNames: { bubble: 'old' } },
     );
     const s = await ready();
@@ -204,7 +207,10 @@ describe('<node-chat>', () => {
   });
 
   it('is not targeted by default styles when unstyled', async () => {
-    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'tok' });
+    const { el } = create(
+      { url: 'ws://localhost/chat', room: 'r1' },
+      { token: 'tok' },
+    );
     const s = await ready();
     replyOpen(s, 'r1', [msg('m1')]);
     await flush();
@@ -228,7 +234,10 @@ describe('<node-chat>', () => {
   });
 
   it('closes the old handle and opens the new room when room changes', async () => {
-    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'tok' });
+    const { el } = create(
+      { url: 'ws://localhost/chat', room: 'r1' },
+      { token: 'tok' },
+    );
     const s = await ready();
     replyOpen(s, 'r1', [msg('m1')]);
     await flush();
@@ -243,7 +252,10 @@ describe('<node-chat>', () => {
   });
 
   it('keeps only the latest room after rapid changes', async () => {
-    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'tok' });
+    const { el } = create(
+      { url: 'ws://localhost/chat', room: 'r1' },
+      { token: 'tok' },
+    );
     const s = await ready();
     el.setAttribute('room', 'r2');
     el.setAttribute('room', 'r3');
@@ -262,7 +274,10 @@ describe('<node-chat>', () => {
   });
 
   it('does not close a handle shared by the room it switched back to', async () => {
-    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'tok' });
+    const { el } = create(
+      { url: 'ws://localhost/chat', room: 'r1' },
+      { token: 'tok' },
+    );
     const s = await ready();
     el.setAttribute('room', 'r2');
     el.setAttribute('room', 'r1');
@@ -278,7 +293,10 @@ describe('<node-chat>', () => {
   });
 
   it('clears the room when the attribute is removed', async () => {
-    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'tok' });
+    const { el } = create(
+      { url: 'ws://localhost/chat', room: 'r1' },
+      { token: 'tok' },
+    );
     const s = await ready();
     replyOpen(s, 'r1');
     await flush();
@@ -289,7 +307,10 @@ describe('<node-chat>', () => {
   });
 
   it('closes the client it created when removed', async () => {
-    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'tok' });
+    const { el } = create(
+      { url: 'ws://localhost/chat', room: 'r1' },
+      { token: 'tok' },
+    );
     const s = await ready();
     replyOpen(s, 'r1');
     await flush();
@@ -300,14 +321,14 @@ describe('<node-chat>', () => {
 
   it('closes only its room handle for a passed-in client', async () => {
     const client = createChatClient({
-      url: 'ws://shared',
+      url: 'ws://localhost/shared',
       token: 't',
       WebSocket: asWebSocket,
     });
     const { el, events } = create({ room: 'r1' }, { client });
     expect(el.client).toBe(client);
     const s = await ready();
-    expect(s.url).toBe('ws://shared');
+    expect(s.url).toBe('ws://localhost/shared');
     replyOpen(s, 'r1', [msg('m1')]);
     await flush();
     expect(events['chat-ready']).toHaveLength(1);
@@ -331,7 +352,7 @@ describe('<node-chat>', () => {
 
   it('reports an unauthorized connection once and shows it', async () => {
     const { el, events } = create(
-      { url: 'ws://chat', room: 'r1' },
+      { url: 'ws://localhost/chat', room: 'r1' },
       { token: 'bad', classNames: { error: 'err' } },
     );
     await flush();
@@ -351,7 +372,7 @@ describe('<node-chat>', () => {
 
   it('reports a room it cannot open', async () => {
     const { el, events } = create(
-      { url: 'ws://chat', room: 'r1' },
+      { url: 'ws://localhost/chat', room: 'r1' },
       { token: 'tok' },
     );
     const s = await ready();
@@ -372,7 +393,7 @@ describe('<node-chat>', () => {
 
   it('shows connection errors inside an open room', async () => {
     const { el, events } = create(
-      { url: 'ws://chat', room: 'r1' },
+      { url: 'ws://localhost/chat', room: 'r1' },
       { token: 'tok' },
     );
     const s = await ready();
@@ -395,7 +416,7 @@ describe('<node-chat>', () => {
 
   it('reports room handle errors', async () => {
     const { el, events } = create(
-      { url: 'ws://chat', room: 'r1' },
+      { url: 'ws://localhost/chat', room: 'r1' },
       { token: 'tok' },
     );
     const s = await ready();
@@ -422,7 +443,7 @@ describe('<node-chat>', () => {
   });
 
   it('is ready without a room', async () => {
-    const { el, events } = create({ url: 'ws://chat' }, { token: 'tok' });
+    const { el, events } = create({ url: 'ws://localhost/chat' }, { token: 'tok' });
     const s = await ready();
     expect(events['chat-ready']).toHaveLength(1);
     expect(sentOf(s, 'open')).toHaveLength(0);
@@ -430,7 +451,10 @@ describe('<node-chat>', () => {
   });
 
   it('ignores messages before a room is open', async () => {
-    const { events } = create({ url: 'ws://chat', room: 'r1' }, { token: 'tok' });
+    const { events } = create(
+      { url: 'ws://localhost/chat', room: 'r1' },
+      { token: 'tok' },
+    );
     const s = await ready();
     s.serverSend({ v: 1, type: 'message', message: msg('m0') });
     await flush();
@@ -439,7 +463,7 @@ describe('<node-chat>', () => {
 
   it('closes a shared handle that opens after removal', async () => {
     const client = createChatClient({
-      url: 'ws://shared',
+      url: 'ws://localhost/shared',
       token: 't',
       WebSocket: asWebSocket,
     });
@@ -455,7 +479,7 @@ describe('<node-chat>', () => {
 
   it('drops an open error for a room it already left', async () => {
     const { el, events } = create(
-      { url: 'ws://chat', room: 'r1' },
+      { url: 'ws://localhost/chat', room: 'r1' },
       { token: 'tok' },
     );
     const s = await ready();
@@ -475,7 +499,7 @@ describe('<node-chat>', () => {
 
   it('drops a connect failure after removal', async () => {
     const client = createChatClient({
-      url: 'ws://shared',
+      url: 'ws://localhost/shared',
       token: 't',
       WebSocket: asWebSocket,
       reconnect: false,
@@ -490,7 +514,7 @@ describe('<node-chat>', () => {
 
   it('ignores setting the same client or a client while detached', () => {
     const client = createChatClient({
-      url: 'ws://a',
+      url: 'ws://localhost/a',
       token: 't',
       WebSocket: asWebSocket,
     });
@@ -502,7 +526,7 @@ describe('<node-chat>', () => {
   });
 
   it('waits for a token before connecting', async () => {
-    const { el, events } = create({ url: 'ws://chat', room: 'r1' });
+    const { el, events } = create({ url: 'ws://localhost/chat', room: 'r1' });
     await flush();
     expect(FakeSocket.instances).toHaveLength(0);
     expect(events['chat-error']).toHaveLength(0);
@@ -517,7 +541,7 @@ describe('<node-chat>', () => {
     ['a function', () => 'fn-tok'],
     ['an async function', async () => 'fn-tok'],
   ])('accepts %s as the token', async (_name, token) => {
-    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token });
+    const { el } = create({ url: 'ws://localhost/chat', room: 'r1' }, { token });
     expect(el.token).toBe(token);
     await flush();
     FakeSocket.last.open();
@@ -527,7 +551,10 @@ describe('<node-chat>', () => {
   it('uses a new token on the next reconnect without restarting', async () => {
     jest.useFakeTimers();
     try {
-      const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'one' });
+      const { el } = create(
+        { url: 'ws://localhost/chat', room: 'r1' },
+        { token: 'one' },
+      );
       const s = await ready();
       replyOpen(s, 'r1');
       await flush();
@@ -549,7 +576,10 @@ describe('<node-chat>', () => {
   });
 
   it('retries with a new token after an unauthorized close', async () => {
-    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'bad' });
+    const { el } = create(
+      { url: 'ws://localhost/chat', room: 'r1' },
+      { token: 'bad' },
+    );
     await flush();
     FakeSocket.last.open();
     FakeSocket.last.serverClose(4001);
@@ -575,7 +605,7 @@ describe('<node-chat>', () => {
 
     it('retries with backoff and clears the error once connected', async () => {
       const { el, events } = create(
-        { url: 'ws://chat', room: 'r1' },
+        { url: 'ws://localhost/chat', room: 'r1' },
         { token: 't' },
       );
       await flush();
@@ -607,7 +637,10 @@ describe('<node-chat>', () => {
     });
 
     it('stops retrying once removed', async () => {
-      const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 't' });
+      const { el } = create(
+        { url: 'ws://localhost/chat', room: 'r1' },
+        { token: 't' },
+      );
       await flush();
       FakeSocket.last.serverClose(1006);
       await flush();
@@ -618,7 +651,7 @@ describe('<node-chat>', () => {
     });
 
     it('does not retry an unauthorized connect', async () => {
-      create({ url: 'ws://chat', room: 'r1' }, { token: 'bad' });
+      create({ url: 'ws://localhost/chat', room: 'r1' }, { token: 'bad' });
       await flush();
       FakeSocket.last.open();
       FakeSocket.last.serverClose(4001);
@@ -630,7 +663,7 @@ describe('<node-chat>', () => {
 
     it('retries a passed-in client too', async () => {
       const client = createChatClient({
-        url: 'ws://shared',
+        url: 'ws://localhost/shared',
         token: 't',
         WebSocket: asWebSocket,
         reconnect: false,
@@ -650,7 +683,7 @@ describe('<node-chat>', () => {
 
   it('keeps developer children', async () => {
     const el = document.createElement('node-chat') as NodeChatElement;
-    el.setAttribute('url', 'ws://chat');
+    el.setAttribute('url', 'ws://localhost/chat');
     el.setAttribute('room', 'r1');
     el.token = 'tok';
     const mine = document.createElement('p');
@@ -666,7 +699,7 @@ describe('<node-chat>', () => {
 
   it('keeps a second element on the same client and room live', async () => {
     const client = createChatClient({
-      url: 'ws://shared',
+      url: 'ws://localhost/shared',
       token: 't',
       WebSocket: asWebSocket,
     });
@@ -689,7 +722,7 @@ describe('<node-chat>', () => {
 
   it('applies properties set before the element was defined', async () => {
     const client = createChatClient({
-      url: 'ws://early',
+      url: 'ws://localhost/early',
       token: 't',
       WebSocket: asWebSocket,
     });
@@ -704,7 +737,7 @@ describe('<node-chat>', () => {
     expect(el.client).toBe(client);
     expect(el.token).toBe('unused');
     const s = await ready();
-    expect(s.url).toBe('ws://early');
+    expect(s.url).toBe('ws://localhost/early');
     replyOpen(s, 'r1');
     await flush();
     expect(q(el, 'root')?.className).toBe('early-root');
@@ -712,17 +745,20 @@ describe('<node-chat>', () => {
   });
 
   it('restarts when the url changes', async () => {
-    const { el } = create({ url: 'ws://one', room: 'r1' }, { token: 'tok' });
+    const { el } = create(
+      { url: 'ws://localhost/one', room: 'r1' },
+      { token: 'tok' },
+    );
     const s = await ready();
-    el.setAttribute('url', 'ws://two');
+    el.setAttribute('url', 'ws://localhost/two');
     await flush();
     expect(s.closedByClient).toBe(true);
-    expect(FakeSocket.last.url).toBe('ws://two');
+    expect(FakeSocket.last.url).toBe('ws://localhost/two');
   });
 
   it('ignores a connection that finishes after removal', async () => {
     const { el, events } = create(
-      { url: 'ws://chat', room: 'r1' },
+      { url: 'ws://localhost/chat', room: 'r1' },
       { token: 'tok' },
     );
     await flush();
@@ -736,7 +772,10 @@ describe('<node-chat>', () => {
   });
 
   it('starts again when re-attached', async () => {
-    const { el } = create({ url: 'ws://chat', room: 'r1' }, { token: 'tok' });
+    const { el } = create(
+      { url: 'ws://localhost/chat', room: 'r1' },
+      { token: 'tok' },
+    );
     await ready();
     el.remove();
     document.body.appendChild(el);
@@ -748,12 +787,12 @@ describe('<node-chat>', () => {
 
   it('swaps a passed-in client', async () => {
     const a = createChatClient({
-      url: 'ws://a',
+      url: 'ws://localhost/a',
       token: 't',
       WebSocket: asWebSocket,
     });
     const b = createChatClient({
-      url: 'ws://b',
+      url: 'ws://localhost/b',
       token: 't',
       WebSocket: asWebSocket,
     });
@@ -765,7 +804,7 @@ describe('<node-chat>', () => {
     await flush();
     expect(closedRooms(sa)).toEqual(['r1']);
     expect(a.status).toBe('open');
-    expect(FakeSocket.last.url).toBe('ws://b');
+    expect(FakeSocket.last.url).toBe('ws://localhost/b');
     a.close();
     b.close();
   });
@@ -792,7 +831,10 @@ describe('<node-chat view="inbox">', () => {
     Array.from(el.querySelectorAll<HTMLElement>('[data-part~="roomItem"]'));
 
   async function inbox() {
-    const made = create({ url: 'ws://chat', view: 'inbox' }, { token: 'tok' });
+    const made = create(
+      { url: 'ws://localhost/chat', view: 'inbox' },
+      { token: 'tok' },
+    );
     const s = await ready();
     replyRooms(s, ['r1', 'r2']);
     await flush();
@@ -857,7 +899,7 @@ describe('<node-chat view="inbox">', () => {
 
   it('releases a room that resolves after the element moved on', async () => {
     const client = createChatClient({
-      url: 'ws://a',
+      url: 'ws://localhost/a',
       token: 't',
       WebSocket: asWebSocket,
     });
