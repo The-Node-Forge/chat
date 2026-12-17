@@ -11,6 +11,7 @@ import {
   MAX_SOCKET_BYTES,
   MAX_TEXT_LENGTH,
   parseClientFrame,
+  reqIdOf,
 } from '../shared/protocol.js';
 import type { ClientFrame, ServerFrame } from '../shared/protocol.js';
 import { createIdGenerator } from '../shared/ids.js';
@@ -29,6 +30,13 @@ import type { ChatStorage } from './storage/types.js';
 import { canAccess } from './access.js';
 import type { AuthorizeAction } from './access.js';
 import { createHandlers } from './handlers.js';
+import { createRateLimiter } from './rate-limit.js';
+
+const DEFAULT_FRAME_LIMIT = { frames: 200, perMs: 10000 };
+const DEFAULT_MAX_CONNECTIONS_PER_USER = 20;
+const DEFAULT_MAX_UNAUTHENTICATED = 1000;
+const DEFAULT_MAX_BUFFERED_BYTES = 1024 * 1024;
+const MAX_QUEUED_FRAMES = 100;
 
 export class ChatError extends Error {
   code: ErrorCode;
@@ -56,6 +64,11 @@ export type ChatServerOptions = {
   origins?: string[];
   authTimeoutMs?: number;
   rateLimit?: { messages: number; perMs: number };
+  frameLimit?: { frames: number; perMs: number };
+  maxConnectionsPerUser?: number;
+  maxUnauthenticated?: number;
+  maxBufferedBytes?: number;
+  maxSessionMs?: number;
   maxTextLength?: number;
   hooks?: {
     onMessage?(e: {
@@ -80,6 +93,8 @@ export type ChatServer = {
   addMember(roomId: string, userId: string): Promise<void>;
   removeMember(roomId: string, userId: string): Promise<void>;
   sendSystemMessage(roomId: string, text: string): Promise<Message>;
+  // closes the user's connections; clients reconnect and authenticate again
+  disconnectUser(userId: string): number;
   close(): Promise<void>;
   address(): AddressInfo | null;
   // resolves once port mode is listening; immediately in server mode
@@ -182,6 +197,17 @@ export function createServerCore(
     options.maxTextLength ?? MAX_TEXT_LENGTH,
     MAX_TEXT_LENGTH,
   );
+  const maxConnectionsPerUser =
+    options.maxConnectionsPerUser ?? DEFAULT_MAX_CONNECTIONS_PER_USER;
+  const maxUnauthenticated =
+    options.maxUnauthenticated ?? DEFAULT_MAX_UNAUTHENTICATED;
+  const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
+  const frameLimitOpts = options.frameLimit ?? DEFAULT_FRAME_LIMIT;
+  const frameLimit = createRateLimiter({
+    messages: frameLimitOpts.frames,
+    perMs: frameLimitOpts.perMs,
+  });
+  let unauthenticated = 0;
   const newId = createIdGenerator();
   const connections = new Map<string, Set<Conn>>();
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_SOCKET_BYTES });
@@ -195,7 +221,11 @@ export function createServerCore(
   };
 
   const send = (conn: Conn, frame: ServerFrame): void => {
-    if (conn.ws.readyState === WebSocket.OPEN) conn.ws.send(JSON.stringify(frame));
+    const { ws } = conn;
+    if (ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify(frame));
+    // a client that stops reading would make us buffer without bound
+    if (ws.bufferedAmount > maxBufferedBytes) ws.terminate();
   };
   const sendError: ServerContext['sendError'] = (conn, code, message, reqId) => {
     const frame: ServerFrame = { v: 1, type: 'error', code, message };
@@ -210,6 +240,8 @@ export function createServerCore(
   };
   const broadcast: ServerContext['broadcast'] = async (room, frame, opts = {}) => {
     const isPrivate = room.kind === 'private';
+    const recheck = isPrivate || options.authorize !== undefined;
+    const action: AuthorizeAction = isPrivate ? 'view' : 'join';
     const targets: Conn[] = [];
     for (const set of connections.values()) {
       for (const c of set) {
@@ -223,14 +255,17 @@ export function createServerCore(
       }
     }
     for (const c of targets) {
-      if (isPrivate) {
+      if (recheck) {
         let ok = false;
         try {
-          ok = await isAllowed(c.user, room, 'view');
+          ok = await isAllowed(c.user, room, action);
         } catch (err) {
           report(err);
         }
-        if (!ok) continue;
+        if (!ok) {
+          if (!isPrivate) c.subscriptions.delete(room.id);
+          continue;
+        }
       }
       send(c, frame);
     }
@@ -301,8 +336,16 @@ export function createServerCore(
     let conn: Conn | null = null;
     let authing = false;
     let closed = false;
+    let counted = true;
     // frames run one at a time per connection so open/close can't reorder
     let chain: Promise<void> = Promise.resolve();
+    let queued = 0;
+    let sessionTimer: ReturnType<typeof setTimeout> | undefined;
+    unauthenticated += 1;
+    const uncount = (): void => {
+      if (counted) unauthenticated -= 1;
+      counted = false;
+    };
 
     const timer = setTimeout(() => {
       if (!conn) ws.close(4002, 'auth timeout');
@@ -311,7 +354,9 @@ export function createServerCore(
     ws.on('error', report);
     ws.on('close', () => {
       closed = true;
+      uncount();
       clearTimeout(timer);
+      clearTimeout(sessionTimer);
       if (conn) {
         unregister(conn);
         try {
@@ -347,8 +392,19 @@ export function createServerCore(
       }
       if (closed) return;
       clearTimeout(timer);
+      if ((connections.get(user.id)?.size ?? 0) >= maxConnectionsPerUser) {
+        ws.close(4008, 'too many connections');
+        return;
+      }
+      uncount();
       conn = { ws, user, subscriptions: new Set() };
       register(conn);
+      if (options.maxSessionMs !== undefined) {
+        sessionTimer = setTimeout(
+          () => ws.close(4003, 'session expired'),
+          options.maxSessionMs,
+        );
+      }
       send(conn, { v: 1, type: 'ready', user });
     }
 
@@ -356,11 +412,21 @@ export function createServerCore(
       if (closed) return;
       const raw = isBinary ? null : data.toString();
       if (conn) {
-        if (raw === null) sendError(conn, 'invalid', 'binary frames not supported');
-        else {
-          const c = conn;
-          chain = chain.then(() => onFrame(c, raw));
+        if (raw === null) {
+          sendError(conn, 'invalid', 'binary frames not supported');
+          return;
         }
+        if (!frameLimit.take(conn.user.id)) {
+          sendError(conn, 'rate_limited', 'too many requests', reqIdOf(raw));
+          return;
+        }
+        if (queued >= MAX_QUEUED_FRAMES) {
+          ws.close(1008, 'too many pending frames');
+          return;
+        }
+        queued += 1;
+        const c = conn;
+        chain = chain.then(() => onFrame(c, raw)).finally(() => (queued -= 1));
         return;
       }
       if (authing || raw === null) {
@@ -389,6 +455,13 @@ export function createServerCore(
     if (pathname !== path) {
       // other paths belong to the developer's listeners; only an unclaimed socket is dropped
       if (httpServer.listenerCount('upgrade') === 1) socket.destroy();
+      return;
+    }
+    if (unauthenticated >= maxUnauthenticated) {
+      socket.write(
+        'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
+      );
+      socket.destroy();
       return;
     }
     const { origins } = options;
@@ -548,6 +621,11 @@ export function createServerCore(
         profile: { id: SYSTEM_USER_ID },
       });
       return message;
+    },
+    disconnectUser(userId) {
+      const conns = [...(connections.get(userId) ?? [])];
+      for (const c of conns) c.ws.close(4003, 'disconnected');
+      return conns.length;
     },
     close() {
       closePromise ??= (async () => {
