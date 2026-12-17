@@ -745,7 +745,10 @@ describe('<node-chat>', () => {
   });
 
   it('restarts when the url changes', async () => {
-    const { el } = create({ url: 'ws://localhost/one', room: 'r1' }, { token: 'tok' });
+    const { el } = create(
+      { url: 'ws://localhost/one', room: 'r1' },
+      { token: 'tok' },
+    );
     const s = await ready();
     el.setAttribute('url', 'ws://localhost/two');
     await flush();
