@@ -139,8 +139,8 @@ await chat.createRoom({ id: 'lobby', kind: 'open', meta: { title: 'Lobby' } });
 Open rooms are visitor style. A connection is in the room only while it has the room
 open. There is no lasting membership, no unread count and no "seen". People get live
 messages plus recent history. By default any signed-in user may enter; use
-`authorize` to narrow that. Live delivery to an open room is not re-checked against
-`authorize` until the visitor reopens it.
+`authorize` to narrow that. When you pass `authorize`, it is checked again for each
+live message, and a visitor it refuses is dropped from the room until they reopen it.
 
 ## Authentication
 
@@ -174,6 +174,12 @@ createChatServer({
 `origins: ['https://example.com']` rejects browsers whose `Origin` header is not in
 the list. Clients without an `Origin` header (non-browser clients) are allowed, so
 this is protection against other websites, not a replacement for `authenticate`.
+
+Use `wss://` in production. Over `ws://` the token travels unencrypted; the client
+logs a warning when it connects to a non-local host that way.
+
+Room `meta` is sent to everyone who can see the room. Don't put secrets or private
+notes in it.
 
 ## Storage
 

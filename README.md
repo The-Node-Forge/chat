@@ -162,8 +162,8 @@ await chat.createRoom({ id: 'lobby', kind: 'open', meta: { title: 'Lobby' } });
 Open rooms are visitor style. A connection is in the room only while it has the room
 open. There is no lasting membership, no unread count and no "seen". People get live
 messages plus recent history. By default any signed-in user may enter; use
-`authorize` to narrow that. Live delivery to an open room is not re-checked against
-`authorize` until the visitor reopens it.
+`authorize` to narrow that. When you pass `authorize`, it is checked again for each
+live message, and a visitor it refuses is dropped from the room until they reopen it.
 
 ## Authentication
 
@@ -198,26 +198,49 @@ createChatServer({
 the list. Clients without an `Origin` header (non-browser clients) are allowed, so
 this is protection against other websites, not a replacement for `authenticate`.
 
+Use `wss://` in production. Over `ws://` the token travels unencrypted; the client
+logs a warning when it connects to a non-local host that way.
+
+Room `meta` is sent to everyone who can see the room. Don't put secrets or private
+notes in it.
+
+### Sessions
+
+`authenticate` runs once, when the socket connects. The user, including `teams`, is
+fixed for the life of that connection, so a revoked token or a team change does not
+take effect on its own. Two ways to make it take effect:
+
+- `chat.disconnectUser(userId)` closes that user's connections (code 4003). The
+  client reconnects and calls `authenticate` again, so a revoked token is refused and
+  new teams are picked up.
+- `maxSessionMs` closes every connection after that long, forcing the same
+  re-authentication. Off by default.
+
 ## Server options
 
-| Option          | Description                                                                            |
-| --------------- | -------------------------------------------------------------------------------------- |
-| `server`        | Existing `http.Server` to attach to. Give either `server` or `port`.                   |
-| `port`          | Start a standalone server on this port.                                                |
-| `path`          | WebSocket path. Default `/chat`.                                                       |
-| `authenticate`  | `(token) => ChatUser \| null` (sync or async). Required.                               |
-| `authorize`     | `({ user, room, action, allowed }) => boolean`. Optional.                              |
-| `storage`       | A `ChatStorage`. Default `memoryStorage()`.                                            |
-| `resolveUsers`  | `(ids) => UserProfile[]` for users who have not connected yet.                         |
-| `teams`         | `{ [team]: { name } }` display names for teams.                                        |
-| `origins`       | Allowed browser `Origin` values.                                                       |
-| `authTimeoutMs` | How long a socket may stay unauthenticated. Default 5000.                              |
-| `rateLimit`     | `{ messages, perMs }` per connection. Default 10 messages per 10 seconds.              |
-| `maxTextLength` | Lower the message length limit (cannot exceed 4,000).                                  |
-| `hooks`         | `onMessage({ message, room, offlineUserIds })`, `onRoomCreated(room)`, `onError(err)`. |
+| Option                  | Description                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------- |
+| `server`                | Existing `http.Server` to attach to. Give either `server` or `port`.                   |
+| `port`                  | Start a standalone server on this port.                                                |
+| `path`                  | WebSocket path. Default `/chat`.                                                       |
+| `authenticate`          | `(token) => ChatUser \| null` (sync or async). Required.                               |
+| `authorize`             | `({ user, room, action, allowed }) => boolean`. Optional.                              |
+| `storage`               | A `ChatStorage`. Default `memoryStorage()`.                                            |
+| `resolveUsers`          | `(ids) => UserProfile[]` for users who have not connected yet.                         |
+| `teams`                 | `{ [team]: { name } }` display names for teams.                                        |
+| `origins`               | Allowed browser `Origin` values.                                                       |
+| `authTimeoutMs`         | How long a socket may stay unauthenticated. Default 5000.                              |
+| `rateLimit`             | `{ messages, perMs }` per user. Default 10 messages per 10 seconds.                    |
+| `frameLimit`            | `{ frames, perMs }` per user, for every frame. Default 200 per 10 seconds.             |
+| `maxConnectionsPerUser` | Further connections are closed with 4008. Default 20.                                  |
+| `maxUnauthenticated`    | Sockets waiting to authenticate; above this, upgrades get 503. Default 1000.           |
+| `maxBufferedBytes`      | A client that stops reading is dropped past this much queued output. Default 1 MiB.    |
+| `maxSessionMs`          | Close connections after this long so clients re-authenticate. Off by default.          |
+| `maxTextLength`         | Lower the message length limit (cannot exceed 4,000).                                  |
+| `hooks`                 | `onMessage({ message, room, offlineUserIds })`, `onRoomCreated(room)`, `onError(err)`. |
 
 The returned server has `createRoom`, `getRoom`, `addMember`, `removeMember`,
-`sendSystemMessage`, `listening()`, `address()` and `close()`.
+`sendSystemMessage`, `disconnectUser`, `listening()`, `address()` and `close()`.
 
 `onMessage` fires after a message is stored and lists the room members who are not
 connected, so you can send your own email or push notification. Open rooms report no
@@ -238,7 +261,12 @@ in v1.
 
 - Messages are plain text, trimmed, 1 to 4,000 characters. Length counts UTF-16 code
   units, so an emoji counts as 2.
-- 10 messages per 10 seconds per connection by default (`rateLimit`).
+- 10 messages per 10 seconds per user by default (`rateLimit`), shared across that
+  user's tabs.
+- 200 frames of any kind per 10 seconds per user (`frameLimit`); frames over it get a
+  `rate_limited` error. A connection with more than 100 frames waiting to be
+  processed is closed (1008).
+- Up to 20 connections per user (`maxConnectionsPerUser`).
 - Frames larger than 32 KB get a `too_long` error reply; frames larger than 64 KB
   close the connection (1009). A 4,000 character message always fits.
 - Duplicate-send protection: each send carries a temporary id, and the server
