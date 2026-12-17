@@ -1,4 +1,5 @@
 import { createChatClient, ChatRequestError } from '../src/client';
+import { isInsecureUrl } from '../src/client/chat-client';
 import type { ClientStatus } from '../src/client';
 import { FakeSocket, asWebSocket } from './fake-socket';
 
@@ -6,7 +7,7 @@ const user = { id: 'u1', name: 'Ann' };
 
 function make(extra: Partial<Parameters<typeof createChatClient>[0]> = {}) {
   return createChatClient({
-    url: 'ws://x',
+    url: 'ws://localhost',
     token: 'tok',
     WebSocket: asWebSocket,
     reconnect: { minDelayMs: 100, maxDelayMs: 1000 },
@@ -584,5 +585,23 @@ describe('stale sockets', () => {
     old.sent.length = 0;
     old.open();
     expect(old.sent).toEqual([]);
+  });
+});
+
+describe('isInsecureUrl', () => {
+  it('flags ws:// to remote hosts only', () => {
+    expect(isInsecureUrl('ws://example.com/chat')).toBe(true);
+    expect(isInsecureUrl('wss://example.com/chat')).toBe(false);
+    expect(isInsecureUrl('ws://localhost:3000/chat')).toBe(false);
+    expect(isInsecureUrl('ws://127.0.0.1/chat')).toBe(false);
+    expect(isInsecureUrl('not a url')).toBe(false);
+  });
+
+  it('warns once per insecure url', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    make({ url: 'ws://remote.example/chat' });
+    make({ url: 'ws://remote.example/chat' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });

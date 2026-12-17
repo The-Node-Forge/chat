@@ -99,7 +99,7 @@ describe('connection caps', () => {
 describe('slow clients', () => {
   test('a socket whose send buffer passes maxBufferedBytes is terminated', async () => {
     const core = await startCore({ maxBufferedBytes: 10 });
-    server = core.server;
+    ({ server } = core);
     const terminate = jest.fn();
     const conn = {
       ws: { readyState: 1, send: jest.fn(), bufferedAmount: 11, terminate },
