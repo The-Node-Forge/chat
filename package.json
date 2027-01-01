@@ -106,7 +106,7 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "ws": "^8.23.2"
+    "ws": "^8.23.4"
   },
   "typesVersions": {
     "*": {
